@@ -21,7 +21,7 @@ namespace CampusCommons.StudyImmersive
             public CharacterController body;
             public readonly List<Vector3> route=new List<Vector3>();
             public int next;
-            public float replan,stuckTime,chaseMemory;
+            public float replan,stuckTime,chaseMemory,blockedRetry;
             public bool pursuing,hasDestination;
             public Vector3 destination,chaseTarget,blockedTarget;
             public Door blockedPursuitDoor;
@@ -38,6 +38,7 @@ namespace CampusCommons.StudyImmersive
         readonly List<Vector3> usedPositions=new List<Vector3>();
         readonly List<Material> materials=new List<Material>();
         readonly List<ConstructionBarrier> barriers=new List<ConstructionBarrier>();
+        readonly List<Vector3> pursuitRetryRoute=new List<Vector3>();
         Patrol professor,worker;
         EscapeCorridorCleaner cleaner;
         GameObject vending;
@@ -366,10 +367,21 @@ namespace CampusCommons.StudyImmersive
             bool professorCarried = professor != null && IsCleanerCarrying(professor.body);
             if (!BlocksMovement && !professorCarried)
             {
-                if (professor != null && professor.blockedPursuitDoor &&
-                    (!professor.blockedPursuitDoor.IsLocked || Horizontal(player.position, professor.blockedTarget) > 3f))
-                    professor.blockedPursuitDoor = null;
-                bool visible = professorCooldown <= 0f && professor != null && !professor.blockedPursuitDoor && CanSeePlayer(12f);
+                bool inSight = professorCooldown <= 0f && professor != null && CanSeePlayer(12f);
+                if (professor != null && professor.blockedPursuitDoor)
+                {
+                    if (!professor.blockedPursuitDoor.IsLocked || Horizontal(player.position, professor.blockedTarget) > 3f)
+                        professor.blockedPursuitDoor = null;
+                    else if (inSight && (professor.blockedRetry -= dt) <= 0f)
+                    {
+                        // A different door or barrier may have opened since pursuit failed.
+                        professor.blockedRetry = .75f;
+                        pursuitRetryRoute.Clear();
+                        if (map && map.FindPath(professor.root.transform.position, player.position, pursuitRetryRoute, CanTraverse))
+                            professor.blockedPursuitDoor = null;
+                    }
+                }
+                bool visible = inSight && !professor.blockedPursuitDoor;
                 if (professor != null)
                 {
                     professor.chaseMemory = visible ? 8f : Mathf.Max(0f, professor.chaseMemory - dt);
@@ -389,6 +401,7 @@ namespace CampusCommons.StudyImmersive
                         if (professor.blockedPursuitDoor)
                         {
                             professor.blockedTarget = professor.destination;
+                            professor.blockedRetry = .75f;
                             professor.chaseMemory = 0f;
                             pursuing = false;
                         }
@@ -472,6 +485,7 @@ namespace CampusCommons.StudyImmersive
                 {
                     npc.blockedPursuitDoor = blocked;
                     npc.blockedTarget = npc.destination;
+                    npc.blockedRetry = .75f;
                     npc.chaseMemory = 0f;
                     npc.pursuing = false;
                 }

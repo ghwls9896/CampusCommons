@@ -36,6 +36,7 @@ namespace CampusCommons.LibraryCharacter
         Vector3 blockedChaseTarget;
         readonly List<Vector3> path=new List<Vector3>();
         readonly List<Vector3> roomRoute=new List<Vector3>();
+        readonly List<Vector3> pursuitRetryRoute=new List<Vector3>();
         readonly List<Collider> openPanels=new List<Collider>();
         readonly HashSet<Collider> ignoredOpenPanels=new HashSet<Collider>();
         readonly List<Collider> panelsToRestore=new List<Collider>();
@@ -48,6 +49,7 @@ namespace CampusCommons.LibraryCharacter
         int next;
         float wakeRemaining,repathRemaining,searchRemaining,pauseAtPoint,stuckTime,footDistance,gait,roomSearchRemaining,hearingRemaining,blockedUntil;
         float chaseDistanceRemaining;
+        float blockedChaseRetry;
         bool running,hasGoal,awakened,pastLastSeen;
         Door lastInvestigatedDoor;
         AudioSource steps,alert;
@@ -80,7 +82,7 @@ namespace CampusCommons.LibraryCharacter
         public void Begin(EscapeGame owner,Transform player,EscapeGame.Mode mode)
         {
             RestoreOpenDoorCollisions();
-            game=owner;target=player;blockedChaseDoor=null;running=true;awakened=false;path.Clear();next=0;hasGoal=false;waitingDoor=null;
+            game=owner;target=player;blockedChaseDoor=null;blockedChaseRetry=0f;running=true;awakened=false;path.Clear();next=0;hasGoal=false;waitingDoor=null;
             Speed=mode==EscapeGame.Mode.Easy?2.65f:mode==EscapeGame.Mode.Medium?3.1f:mode==EscapeGame.Mode.Hard?3.5f:3.25f;
             var marker=EscapeSpawnPoint.Find(EscapeSpawnPoint.Kind.Monster);
             body.enabled=false;transform.position=marker?marker.transform.position:InitialPosition(player);if(picture)picture.gameObject.SetActive(true);
@@ -288,9 +290,21 @@ namespace CampusCommons.LibraryCharacter
         void UpdateVisibilityAndChase(float dt)
         {
             // After the last sheet, the monster knows the live position through walls.
-            if (blockedChaseDoor && (!blockedChaseDoor.IsLocked || HorizontalDistance(target.position, blockedChaseTarget) > 3f))
-                blockedChaseDoor = null;
-            bool visible = !blockedChaseDoor && (IsFinalHunt || CanSeeTarget());
+            bool inSight = IsFinalHunt || CanSeeTarget();
+            if (blockedChaseDoor)
+            {
+                if (!blockedChaseDoor.IsLocked || HorizontalDistance(target.position, blockedChaseTarget) > 3f)
+                    blockedChaseDoor = null;
+                else if (inSight && (blockedChaseRetry -= dt) <= 0f)
+                {
+                    // Retry the live target without disturbing the current patrol route.
+                    blockedChaseRetry = .75f;
+                    pursuitRetryRoute.Clear();
+                    if (map && map.FindPath(transform.position, target.position, pursuitRetryRoute, CanTraverse))
+                        blockedChaseDoor = null;
+                }
+            }
+            bool visible = !blockedChaseDoor && inSight;
             if (visible)
             {
                 // A fresh sighting cancels the old continuation and follows the player.
@@ -380,6 +394,7 @@ namespace CampusCommons.LibraryCharacter
                 {
                     blockedChaseDoor = lockedDoor;
                     blockedChaseTarget = target.position;
+                    blockedChaseRetry = .75f;
                     SetState(Behaviour.Patrol);
                     return;
                 }
