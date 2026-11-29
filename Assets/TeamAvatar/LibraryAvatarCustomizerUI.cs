@@ -1,23 +1,32 @@
 #if CAMPUS_SUNBOX_AVATAR
 
 using System;
-using UnityEngine;
+using System.Collections.Generic;
 using CampusCommons.Account;
+using CampusCommons.Multiplayer;
+using UnityEngine;
 using Sunbox.Avatars;
 
 namespace CampusCommons.GrandLibrary
 {
-    // First-lobby-entry customization. No shared Player.cs or account API changes.
+    /// <summary>
+    /// PR #33 + merged PR #59 integration.
+    /// The account's campus_avatar_v1 (or its unsent pending copy) is authoritative.
+    /// A first-setup screen is shown only after a signup completed in this client.
+    /// Existing accounts without appearance metadata never get an unsolicited setup
+    /// screen or an automatic write of the default avatar to their account.
+    /// </summary>
     [DefaultExecutionOrder(-100)]
     public class LibraryAvatarCustomizerUI : MonoBehaviour
     {
-        private const int SaveVersion = 1;
-        private const string SavePrefix = "CampusCommons.AvatarInitialLook.v1.";
+        private const string LegacyKeyPrefix = "CampusCommons.AvatarInitialLook.v1.";
+        private const string FirstSetupPendingKeyPrefix = "CampusCommons.Avatar.FirstSetupPending.v1.";
+        private const int LegacySaveVersion = 1;
 
         [Serializable]
-        private sealed class AvatarLook
+        private sealed class LegacyAvatarLook
         {
-            public int version = SaveVersion;
+            public int version = LegacySaveVersion;
             public int gender;
             public int skin;
             public int hairStyle;
@@ -25,347 +34,463 @@ namespace CampusCommons.GrandLibrary
         }
 
         private AvatarCustomization avatar;
-        private string activeUserId;
-        private bool setupRequired;
-        private bool initializedForUser;
         private Vector2 scroll;
+        private LobbyAvatarStyle style;
+        private LobbyAppearance defaultAppearance, currentAppearance, pendingAppearance;
+        private AccountSession appearanceSession;
+        private string appearanceUser, appearanceKey;
+
+        private bool firstSetupRequired;
+        private bool signupFlowObserved;
+        private bool deferFirstSetupSave;
 
         public bool IsOpen { get; private set; }
 
         public void Initialize(GameObject avatarVisual)
         {
-            avatar = avatarVisual != null
-                ? avatarVisual.GetComponentInChildren<AvatarCustomization>(true)
-                : null;
-
-            if (avatar == null)
-                Debug.LogWarning("[CampusCommons] Initial avatar setup: Sunbox avatar not found.");
+            if (!avatarVisual)
+            {
+                Debug.LogWarning("[CampusCommons] AvatarVisual missing.");
+                return;
+            }
+            avatar = avatarVisual.GetComponentInChildren<AvatarCustomization>(true);
+            style = new LobbyAvatarStyle(avatarVisual.transform);
+            if (!avatar)
+                Debug.LogWarning("[CampusCommons] Sunbox AvatarCustomization missing.");
         }
 
-        // Player.cs still calls Toggle() for C; deliberately disable that shortcut.
-        // The setup can only open automatically after authenticated lobby entry.
-        public void Toggle() { }
+        // Keep #59's C-key editing. Initial setup cannot be bypassed using C/ESC.
+        public void Toggle()
+        {
+            if (!avatar || appearanceSession == null || !appearanceSession.IsAuthenticated)
+                return;
+            if (firstSetupRequired)
+            {
+                IsOpen = true;
+                return;
+            }
+            IsOpen = !IsOpen;
+        }
 
-        // ESC must not silently finish an incomplete initial setup.
         public void Close()
         {
-            if (!setupRequired)
+            if (!firstSetupRequired) IsOpen = false;
+        }
+
+        private void ObserveSignupFlow(AccountGate gate)
+        {
+            if (!gate) return;
+            switch (gate.Page)
+            {
+                case AccountGate.Screen.SignupReceipt:
+                    // This screen is reached only after SignupAsync succeeded.
+                    signupFlowObserved = true;
+                    break;
+                case AccountGate.Screen.Login:
+                case AccountGate.Screen.Start:
+                case AccountGate.Screen.Signup:
+                case AccountGate.Screen.RecoveryEmail:
+                case AccountGate.Screen.RecoveryCode:
+                case AccountGate.Screen.NewPassword:
+                    // Prevent a signup attempt followed by a different user's login
+                    // from being treated as a newly created account.
+                    signupFlowObserved = false;
+                    break;
+            }
+        }
+
+        private void LateUpdate()
+        {
+            AccountGate gate = AccountGate.Instance;
+            ObserveSignupFlow(gate);
+            AccountSession session = gate != null && gate.Ready &&
+                gate.Session != null && gate.Session.IsAuthenticated &&
+                gate.Session.Profile != null &&
+                gate.Session.Profile.user_id == gate.Session.UserId
+                    ? gate.Session : null;
+
+            if (session == null)
+            {
+                appearanceSession = null;
+                appearanceUser = appearanceKey = null;
+                currentAppearance = pendingAppearance = null;
+                firstSetupRequired = false;
                 IsOpen = false;
+                return;
+            }
+
+            if (!avatar || style == null || avatar.AvatarReferences == null)
+                return;
+
+            defaultAppearance ??= style.Capture();
+            if (defaultAppearance == null) return;
+
+            if (appearanceSession != session || appearanceUser != session.UserId)
+            {
+                bool fromFreshSignup = signupFlowObserved;
+                signupFlowObserved = false;
+                RestoreAppearance(session, fromFreshSignup);
+            }
+
+            if (pendingAppearance != null &&
+                pendingAppearance.Matches(session.SavedAvatarAppearance))
+            {
+                pendingAppearance = null;
+                if (!string.IsNullOrEmpty(appearanceKey))
+                    PlayerPrefs.DeleteKey(appearanceKey);
+                // Once the cloud has confirmed this look, old local-only setup
+                // preferences are no longer needed for this account.
+                if (!string.IsNullOrEmpty(appearanceUser))
+                    PlayerPrefs.DeleteKey(LegacyKeyPrefix + appearanceUser);
+                PlayerPrefs.Save();
+            }
         }
 
-        private static string SaveKey(string userId)
+        private static string PendingKey(AccountSession session) =>
+            "CampusCommons.Avatar.Pending.v1." + session.UserId;
+
+        private static LobbyAppearance ReadPendingAppearance(string key)
         {
-            return SavePrefix + userId;
+            string stored = PlayerPrefs.GetString(key);
+            if (string.IsNullOrEmpty(stored)) return null;
+            try { return JsonUtility.FromJson<LobbyAppearance>(stored); }
+            catch (ArgumentException) { return null; }
         }
 
-        private void ResetForLogout()
+        private void RestoreAppearance(AccountSession session, bool freshSignup)
         {
-            activeUserId = null;
-            initializedForUser = false;
-            setupRequired = false;
+            appearanceSession = session;
+            appearanceUser = session.UserId;
+            appearanceKey = PendingKey(session);
+            pendingAppearance = ReadPendingAppearance(appearanceKey);
+            string firstSetupKey = FirstSetupPendingKeyPrefix + session.UserId;
+            bool unfinishedFirstSetup = PlayerPrefs.GetInt(firstSetupKey, 0) == 1;
+            firstSetupRequired = false;
+            IsOpen = false;
+
+            // First reset the prior account's appearance; never let account A's
+            // clothing/skin leak into account B, including during relogin.
+            style.Apply(defaultAppearance);
+
+            // #59 local unsent selection overrides the older cloud version.
+            if (pendingAppearance != null && style.Apply(pendingAppearance))
+            {
+                if (!pendingAppearance.Matches(session.SavedAvatarAppearance))
+                    session.QueueAvatarAppearance(pendingAppearance);
+                currentAppearance = style.Capture();
+                PlayerPrefs.DeleteKey(firstSetupKey);
+                return;
+            }
+
+            pendingAppearance = null;
+
+            // Existing account (even on a new PC): cloud metadata takes precedence.
+            if (session.SavedAvatarAppearance != null &&
+                style.Apply(session.SavedAvatarAppearance))
+            {
+                currentAppearance = style.Capture();
+                PlayerPrefs.DeleteKey(firstSetupKey);
+                return;
+            }
+
+            // Old #33 local-only completion can be migrated once, but ONLY if
+            // there is no cloud appearance to overwrite.
+            if (TryRestoreLegacyAppearance(session.UserId))
+            {
+                currentAppearance = style.Capture();
+                PlayerPrefs.DeleteKey(firstSetupKey);
+                SaveAppearance(true);
+                return;
+            }
+
+            currentAppearance = style.Capture();
+
+            // Metadata absent is not proof that this is a new user. Existing
+            // accounts without cloud appearance should not be force-prompted.
+            if (!freshSignup && !unfinishedFirstSetup) return;
+
+            PlayerPrefs.SetInt(firstSetupKey, 1);
+            PlayerPrefs.Save();
+            ApplyStarterClothes(avatar.CurrentGender);
+            currentAppearance = style.Capture();
+            firstSetupRequired = true;
+            IsOpen = true;
+            scroll = Vector2.zero;
+        }
+
+        private bool TryRestoreLegacyAppearance(string userId)
+        {
+            if (string.IsNullOrEmpty(userId)) return false;
+            string data = PlayerPrefs.GetString(LegacyKeyPrefix + userId, "");
+            if (string.IsNullOrEmpty(data)) return false;
+            try
+            {
+                LegacyAvatarLook old = JsonUtility.FromJson<LegacyAvatarLook>(data);
+                if (old == null || old.version != LegacySaveVersion) return false;
+                // The #33 data stored only body/skin/hair. Preserve the prefab's
+                // default clothing; do not erase saved clothes from #59.
+                var gender = old.gender == 1
+                    ? AvatarCustomization.AvatarGender.Female
+                    : AvatarCustomization.AvatarGender.Male;
+                ApplyStarterClothes(gender);
+                LobbyAppearance look = style.Capture();
+                if (look == null || !look.HasSlots) return false;
+                look.body = old.gender == 1 ? 1 : 0;
+                look.skin = old.skin;
+                look.hair = old.hairStyle;
+                look.hair_color = old.hairColor;
+                return style.Apply(look);
+            }
+            catch (ArgumentException) { return false; }
+        }
+
+        private void SaveAppearance(bool force = false)
+        {
+            // Onboarding previews stay local until the user clicks Complete.
+            if (deferFirstSetupSave && !force) return;
+            if (appearanceSession == null || !appearanceSession.IsAuthenticated ||
+                appearanceUser != appearanceSession.UserId ||
+                string.IsNullOrEmpty(appearanceKey) || style == null) return;
+
+            LobbyAppearance selected = style.Capture();
+            if (selected == null || (!force && selected.Matches(currentAppearance)))
+                return;
+
+            currentAppearance = pendingAppearance = selected;
+            PlayerPrefs.SetString(appearanceKey, JsonUtility.ToJson(selected));
+            PlayerPrefs.Save();
+            appearanceSession.QueueAvatarAppearance(selected);
+        }
+
+        private void FirstSetupEdit(Action edit)
+        {
+            if (!firstSetupRequired || edit == null) return;
+            deferFirstSetupSave = true;
+            try { edit(); }
+            finally { deferFirstSetupSave = false; }
+        }
+
+        private void FinishFirstSetup()
+        {
+            if (!firstSetupRequired || appearanceSession == null ||
+                !appearanceSession.IsAuthenticated) return;
+            // Force persistence even if the player accepted the default look.
+            SaveAppearance(true);
+            PlayerPrefs.DeleteKey(FirstSetupPendingKeyPrefix + appearanceUser);
+            PlayerPrefs.Save();
+            firstSetupRequired = false;
             IsOpen = false;
         }
 
-        private void Update()
-        {
-            AccountGate gate = AccountGate.Instance;
-            if (gate == null || !gate.Ready || gate.Session == null ||
-                !gate.Session.IsAuthenticated ||
-                gate.Session.Profile == null ||
-                string.IsNullOrEmpty(gate.Session.UserId) ||
-                gate.Session.Profile.user_id != gate.Session.UserId)
-            {
-                if (initializedForUser || IsOpen)
-                    ResetForLogout();
-                return;
-            }
+        private static int Wrap(int value, int count) =>
+            count > 0 ? (value % count + count) % count : 0;
 
-            if (avatar == null || avatar.AvatarReferences == null)
-                return;
-
-            string userId = gate.Session.UserId;
-            if (initializedForUser && activeUserId == userId)
-                return;
-
-            activeUserId = userId;
-            initializedForUser = true;
-
-            string key = SaveKey(userId);
-            AvatarLook saved = null;
-            if (PlayerPrefs.HasKey(key))
-            {
-                try
-                {
-                    saved = JsonUtility.FromJson<AvatarLook>(PlayerPrefs.GetString(key));
-                    if (saved == null || saved.version != SaveVersion)
-                        saved = null;
-                }
-                catch (Exception)
-                {
-                    saved = null;
-                }
-            }
-
-            if (saved != null)
-            {
-                ApplySavedLook(saved);
-                setupRequired = false;
-                IsOpen = false;
-            }
-            else
-            {
-                // The baseline clothing is assigned before the user chooses a look.
-                ApplyBasicClothes(avatar.CurrentGender);
-                setupRequired = true;
-                IsOpen = true;
-            }
-        }
-
-        private bool IsCompatible(ClothingItem item,
+        private bool Compatible(ClothingItem item,
             AvatarCustomization.AvatarGender gender)
         {
-            if (item == null || item.IsEmpty)
-                return false;
-
+            if (item == null || item.IsEmpty) return false;
             return gender == AvatarCustomization.AvatarGender.Male
-                ? item.MaleMesh != null
-                : item.FemaleMesh != null;
+                ? item.MaleMesh != null : item.FemaleMesh != null;
         }
 
-        private ClothingItem GetBasicClothing(SlotType slot,
+        private List<ClothingItem> GetClothes(SlotType slot,
             AvatarCustomization.AvatarGender gender)
         {
-            var references = avatar.AvatarReferences;
-            var available = references != null ? references.AvailableClothingItems : null;
-            if (available == null)
-                return null;
-
-            ClothingItem fallback = null;
-            foreach (var item in available)
-            {
-                if (item == null || item.SlotType != slot ||
-                    !IsCompatible(item, gender))
-                    continue;
-
-                // Prefer one clothing definition compatible with both genders.
-                if (IsCompatible(item, AvatarCustomization.AvatarGender.Male) &&
-                    IsCompatible(item, AvatarCustomization.AvatarGender.Female))
-                    return item;
-
-                if (fallback == null)
-                    fallback = item;
-            }
-
-            return fallback;
+            var result = new List<ClothingItem>();
+            var references = avatar != null ? avatar.AvatarReferences : null;
+            var items = references != null ? references.AvailableClothingItems : null;
+            if (items == null) return result;
+            foreach (var item in items)
+                if (item != null && item.SlotType == slot && Compatible(item, gender))
+                    result.Add(item);
+            return result;
         }
 
-        private void ApplyBasicClothes(AvatarCustomization.AvatarGender gender)
+        private ClothingItem SuitableClothing(SlotType slot, ClothingItem current,
+            AvatarCustomization.AvatarGender gender)
         {
-            if (avatar == null || avatar.AvatarReferences == null)
-                return;
+            if (Compatible(current, gender)) return current;
+            var options = GetClothes(slot, gender);
+            return options.Count > 0 ? options[0] : null;
+        }
 
-            ClothingItem top = GetBasicClothing(SlotType.Top, gender);
-            ClothingItem bottom = GetBasicClothing(SlotType.Bottom, gender);
-            ClothingItem shoes = GetBasicClothing(SlotType.Shoes, gender);
-
-            // Match the existing Sunbox change-gender order: clothing before SetGender.
-            if (top != null)
-                avatar.ClothingItemTop = top;
-            if (bottom != null)
-                avatar.ClothingItemBottom = bottom;
-            if (shoes != null)
-                avatar.ClothingItemShoes = shoes;
-
-            // Hats/glasses are future shop items, not starter customization choices.
+        private void ApplyStarterClothes(AvatarCustomization.AvatarGender gender)
+        {
+            if (!avatar || avatar.AvatarReferences == null) return;
+            avatar.ClothingItemTop = SuitableClothing(SlotType.Top, avatar.ClothingItemTop, gender);
+            avatar.ClothingItemBottom = SuitableClothing(SlotType.Bottom, avatar.ClothingItemBottom, gender);
+            avatar.ClothingItemShoes = SuitableClothing(SlotType.Shoes, avatar.ClothingItemShoes, gender);
             avatar.ClothingItemHat = null;
             avatar.ClothingItemGlasses = null;
-
-            if (avatar.CurrentGender != gender)
-                avatar.SetGender(gender);
-
             avatar.UpdateCustomization();
         }
 
-        private static int Wrap(int value, int count)
+        // Keep method names/signatures used by the merged #59 editor test.
+        private void ChangeGender(AvatarCustomization.AvatarGender gender)
         {
-            return count > 0 ? (value % count + count) % count : 0;
+            if (avatar.CurrentGender == gender) return;
+            avatar.ClothingItemTop = SuitableClothing(SlotType.Top, avatar.ClothingItemTop, gender);
+            avatar.ClothingItemBottom = SuitableClothing(SlotType.Bottom, avatar.ClothingItemBottom, gender);
+            avatar.ClothingItemShoes = SuitableClothing(SlotType.Shoes, avatar.ClothingItemShoes, gender);
+            if (avatar.ClothingItemHat != null)
+                avatar.ClothingItemHat = SuitableClothing(SlotType.Hat, avatar.ClothingItemHat, gender);
+            if (avatar.ClothingItemGlasses != null)
+                avatar.ClothingItemGlasses = SuitableClothing(SlotType.Glasses, avatar.ClothingItemGlasses, gender);
+            avatar.SetGender(gender);
+            SaveAppearance();
         }
 
-        private int GetSkinCount()
+        private void ChangeHair(int direction)
         {
-            var refs = avatar.AvatarReferences;
-            if (refs == null)
-                return 0;
-
-            if (avatar.CurrentGender == AvatarCustomization.AvatarGender.Male)
-                return refs.MaleSkinMaterials != null ? refs.MaleSkinMaterials.Length : 0;
-
-            return refs.FemaleSkinMaterials != null ? refs.FemaleSkinMaterials.Length : 0;
-        }
-
-        private int GetHairStyleCount()
-        {
-            var refs = avatar.AvatarReferences;
-            return refs != null && refs.HairItems != null ? refs.HairItems.Length : 0;
-        }
-
-        private int GetHairColorCount(int hairIndex)
-        {
-            var hairs = avatar.AvatarReferences != null
-                ? avatar.AvatarReferences.HairItems : null;
-            if (hairs == null || hairIndex < 0 || hairIndex >= hairs.Length ||
-                hairs[hairIndex] == null || hairs[hairIndex].Variations == null)
-                return 0;
-
-            return hairs[hairIndex].Variations.Length;
-        }
-
-        private void ApplySavedLook(AvatarLook saved)
-        {
-            var gender = saved.gender == 1
-                ? AvatarCustomization.AvatarGender.Female
-                : AvatarCustomization.AvatarGender.Male;
-
-            ApplyBasicClothes(gender);
-            int skinCount = GetSkinCount();
-            int hairCount = GetHairStyleCount();
-
-            if (skinCount > 0)
-                avatar.SkinMaterialIndex = Mathf.Clamp(saved.skin, 0, skinCount - 1);
-
-            if (hairCount > 0)
-            {
-                avatar.HairStyleIndex = Mathf.Clamp(saved.hairStyle, 0, hairCount - 1);
-                int colors = GetHairColorCount(avatar.HairStyleIndex);
-                avatar.HairMaterialIndex = colors > 0
-                    ? Mathf.Clamp(saved.hairColor, 0, colors - 1) : 0;
-            }
-
-            avatar.UpdateCustomization();
-        }
-
-        private void SelectGender(AvatarCustomization.AvatarGender gender)
-        {
-            if (avatar.CurrentGender == gender)
-                return;
-
-            ApplyBasicClothes(gender);
-            avatar.SkinMaterialIndex = 0;
+            var hairs = avatar.AvatarReferences.HairItems;
+            if (hairs == null || hairs.Length == 0) return;
+            avatar.HairStyleIndex = Wrap(avatar.HairStyleIndex + direction, hairs.Length);
             avatar.HairMaterialIndex = 0;
             avatar.UpdateCustomization();
+            SaveAppearance();
         }
 
-        private void NextSkin()
+        private void ChangeHairColor()
         {
-            int count = GetSkinCount();
-            if (count <= 0) return;
+            var hairs = avatar.AvatarReferences.HairItems;
+            if (hairs == null || hairs.Length == 0) return;
+            int index = Mathf.Clamp(avatar.HairStyleIndex, 0, hairs.Length - 1);
+            var hair = hairs[index];
+            if (hair == null || hair.Variations == null || hair.Variations.Length == 0) return;
+            avatar.HairMaterialIndex = Wrap(avatar.HairMaterialIndex + 1, hair.Variations.Length);
+            avatar.UpdateCustomization();
+            SaveAppearance();
+        }
+
+        private void ChangeSkin()
+        {
+            var references = avatar.AvatarReferences;
+            var materials = avatar.CurrentGender == AvatarCustomization.AvatarGender.Male
+                ? references.MaleSkinMaterials : references.FemaleSkinMaterials;
+            int count = materials != null ? materials.Length : 0;
+            if (count == 0) return;
             avatar.SkinMaterialIndex = Wrap(avatar.SkinMaterialIndex + 1, count);
             avatar.UpdateCustomization();
+            SaveAppearance();
         }
 
-        private void NextHair(int direction)
+        private void ChangeClothing(SlotType slot, int direction)
         {
-            int count = GetHairStyleCount();
-            if (count <= 0) return;
-            avatar.HairStyleIndex = Wrap(avatar.HairStyleIndex + direction, count);
-            avatar.HairMaterialIndex = 0;
-            avatar.UpdateCustomization();
+            var options = GetClothes(slot, avatar.CurrentGender);
+            if (options.Count == 0) return;
+            var current = avatar.GetClothingItemFromSlot(slot);
+            int index = options.IndexOf(current);
+            int next = index < 0 ? 0 : Wrap(index + direction, options.Count);
+            avatar.AttachClothingItem(options[next], 0);
+            SaveAppearance();
         }
 
-        private void NextHairColor()
+        private void ChangeClothingColor(SlotType slot)
         {
-            int count = GetHairColorCount(avatar.HairStyleIndex);
-            if (count <= 0) return;
-            avatar.HairMaterialIndex = Wrap(avatar.HairMaterialIndex + 1, count);
-            avatar.UpdateCustomization();
+            var item = avatar.GetClothingItemFromSlot(slot);
+            if (item == null || item.Variations == null || item.Variations.Length == 0) return;
+            int current = avatar.GetClothingItemVariationIndex(slot);
+            int next = Wrap(current + 1, item.Variations.Length);
+            avatar.SetClothingItemVariation(slot, next);
+            SaveAppearance();
         }
 
-        private void FinishSetup()
+        private void ClothingRow(string title, SlotType slot)
         {
-            AccountGate gate = AccountGate.Instance;
-            if (!setupRequired || avatar == null || gate == null || !gate.Ready ||
-                string.IsNullOrEmpty(activeUserId) ||
-                gate.Session == null || gate.Session.UserId != activeUserId)
-                return;
+            var item = avatar.GetClothingItemFromSlot(slot);
+            GUILayout.Label(title + ": " + (item != null ? item.Name : "없음"));
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("이전")) ChangeClothing(slot, -1);
+            if (GUILayout.Button("다음")) ChangeClothing(slot, 1);
+            if (GUILayout.Button("색상")) ChangeClothingColor(slot);
+            GUILayout.EndHorizontal();
+            GUILayout.Space(8);
+        }
 
-            AvatarLook look = new AvatarLook
+        private void DrawFirstSetup()
+        {
+            GUILayout.Label("로비 입장을 환영합니다!");
+            GUILayout.Label("몸체·피부·머리를 정한 뒤 '설정 완료'를 눌러 주세요.");
+            GUILayout.Space(10);
+            GUILayout.Label("몸체 선택");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("남성", GUILayout.Height(36)))
+                FirstSetupEdit(() => ChangeGender(AvatarCustomization.AvatarGender.Male));
+            if (GUILayout.Button("여성", GUILayout.Height(36)))
+                FirstSetupEdit(() => ChangeGender(AvatarCustomization.AvatarGender.Female));
+            GUILayout.EndHorizontal();
+            GUILayout.Space(8);
+            if (GUILayout.Button("피부색 변경", GUILayout.Height(34)))
+                FirstSetupEdit(ChangeSkin);
+            GUILayout.Space(10);
+            GUILayout.Label("머리 선택");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("이전 헤어", GUILayout.Height(34)))
+                FirstSetupEdit(() => ChangeHair(-1));
+            if (GUILayout.Button("다음 헤어", GUILayout.Height(34)))
+                FirstSetupEdit(() => ChangeHair(1));
+            GUILayout.EndHorizontal();
+            if (GUILayout.Button("머리색 변경", GUILayout.Height(34)))
+                FirstSetupEdit(ChangeHairColor);
+            GUILayout.Space(14);
+            GUILayout.Label("기본 의상은 고정됩니다. 완료 후 C키로 다시 변경할 수 있습니다.");
+            if (GUILayout.Button("설정 완료 · 로비 시작", GUILayout.Height(42)))
+                FinishFirstSetup();
+        }
+
+        private void DrawExistingEditor()
+        {
+            if (GUILayout.Button("닫기")) Close();
+            if (appearanceSession?.AvatarSaveFailed == true)
             {
-                version = SaveVersion,
-                gender = avatar.CurrentGender == AvatarCustomization.AvatarGender.Female ? 1 : 0,
-                skin = avatar.SkinMaterialIndex,
-                hairStyle = avatar.HairStyleIndex,
-                hairColor = avatar.HairMaterialIndex
-            };
+                if (GUILayout.Button("외형 저장 다시 시도"))
+                    _ = appearanceSession.FlushAvatarAppearanceAsync();
+            }
+            else if (appearanceSession?.AvatarSavePending == true)
+                GUILayout.Label("외형 저장 중…");
 
-            PlayerPrefs.SetString(SaveKey(activeUserId), JsonUtility.ToJson(look));
-            PlayerPrefs.Save();
-            setupRequired = false;
-            IsOpen = false;
+            GUILayout.Label("몸체 선택");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("남성")) ChangeGender(AvatarCustomization.AvatarGender.Male);
+            if (GUILayout.Button("여성")) ChangeGender(AvatarCustomization.AvatarGender.Female);
+            GUILayout.EndHorizontal();
+            if (GUILayout.Button("피부색 변경")) ChangeSkin();
+            GUILayout.Space(10);
+            GUILayout.Label("헤어스타일");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("이전 헤어")) ChangeHair(-1);
+            if (GUILayout.Button("다음 헤어")) ChangeHair(1);
+            GUILayout.EndHorizontal();
+            if (GUILayout.Button("머리색 변경")) ChangeHairColor();
+            GUILayout.Space(10);
+            GUILayout.Label("의상");
+            ClothingRow("상의", SlotType.Top);
+            ClothingRow("하의", SlotType.Bottom);
+            ClothingRow("신발", SlotType.Shoes);
+            ClothingRow("안경", SlotType.Glasses);
+            ClothingRow("모자", SlotType.Hat);
         }
 
         private void OnGUI()
         {
-            if (!IsOpen || !setupRequired || avatar == null ||
-                avatar.AvatarReferences == null)
+            if (!IsOpen || avatar == null || avatar.AvatarReferences == null)
                 return;
-
-            float width = Mathf.Min(410f, Screen.width - 24f);
-            float px = Mathf.Max(12f, Screen.width - width - 15f);
-            // Avoid the existing account HUD at the upper-right corner.
-            float py = Screen.height >= 580 ? 166f : 90f;
-            float height = Mathf.Max(220f, Screen.height - py - 16f);
-
-            GUI.Box(new Rect(px, py, width, height), "최초 캐릭터 설정");
-            GUILayout.BeginArea(new Rect(px + 16f, py + 32f,
-                width - 32f, height - 44f));
-
+            float width = Mathf.Min(firstSetupRequired ? 410f : 360f, Screen.width - 20f);
+            float top = firstSetupRequired && Screen.height >= 580 ? 166f : 35f;
+            Rect panel = new Rect(Mathf.Max(10f, Screen.width - width - 10f),
+                top, width, Mathf.Max(160f, Screen.height - top - 15f));
+            GUI.Box(panel, firstSetupRequired ? "최초 캐릭터 설정" : "캐릭터 커스터마이징");
+            GUILayout.BeginArea(new Rect(panel.x + 10f, panel.y + 28f,
+                panel.width - 20f, panel.height - 38f));
             scroll = GUILayout.BeginScrollView(scroll);
-            GUILayout.Label("로비 입장을 환영합니다!");
-            GUILayout.Label("기본 외형을 선택한 뒤 '설정 완료'를 눌러 주세요.");
-            GUILayout.Space(12f);
-
-            GUILayout.Label("성별");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("남성", GUILayout.Height(36f)))
-                SelectGender(AvatarCustomization.AvatarGender.Male);
-            if (GUILayout.Button("여성", GUILayout.Height(36f)))
-                SelectGender(AvatarCustomization.AvatarGender.Female);
-            GUILayout.EndHorizontal();
-            GUILayout.Space(10f);
-
-            if (GUILayout.Button("피부색 변경", GUILayout.Height(34f)))
-                NextSkin();
-
-            GUILayout.Space(10f);
-            GUILayout.Label("헤어스타일");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("이전 헤어", GUILayout.Height(34f)))
-                NextHair(-1);
-            if (GUILayout.Button("다음 헤어", GUILayout.Height(34f)))
-                NextHair(1);
-            GUILayout.EndHorizontal();
-
-            if (GUILayout.Button("머리색 변경", GUILayout.Height(34f)))
-                NextHairColor();
-
-            GUILayout.Space(14f);
-            GUILayout.Label("상의·하의·기본 신발은 고정됩니다.");
-            GUILayout.Label("모자·안경·다른 신발은 추후 상점에서 구매합니다.");
-            GUILayout.Space(14f);
-
-            if (GUILayout.Button("설정 완료 · 로비 시작", GUILayout.Height(42f)))
-                FinishSetup();
-
+            if (firstSetupRequired) DrawFirstSetup();
+            else DrawExistingEditor();
             GUILayout.EndScrollView();
             GUILayout.EndArea();
         }
     }
 }
-
 #else
-
-// A project without Sunbox still compiles and the shared Player C-key handler
-// has no effect. The full initial setup needs the actual Sunbox avatar.
 using UnityEngine;
 namespace CampusCommons.GrandLibrary
 {
