@@ -26,7 +26,8 @@ class FastRuntimeTests(unittest.TestCase):
     def test_memory_input_matches_native_fast_head(self):
         import json
         from qev import DecisionRequest
-        from qev_backend import build_request
+        from qev_backend import build_request, predict_image
+        from PIL import Image
         backend=QEVBackend.load(os.environ['QEV_MODEL_DIR'],os.environ['QEV_CACHE_DIR'],'mps',mode='fast')
         root=Path(os.environ['QEV_SMOKE_FIXTURES'])
         rows=[]
@@ -35,7 +36,10 @@ class FastRuntimeTests(unittest.TestCase):
             request=build_request();request['state']['images'][0]['path']=f'{name}.jpg'
             native=backend.model.predict(DecisionRequest.model_validate(request),image_root=root)['answers']['activity']
             self.assertEqual(result['mode'],'fast')
-            self.assertEqual(result['probabilities'],native['probabilities'])
+            with Image.open(root/f'{name}.jpg') as image:
+                adapted = predict_image(backend.model, DecisionRequest.model_validate(request), image.convert('RGB'))
+            self.assertEqual(adapted['probabilities'],native['probabilities'])
+            self.assertEqual(result['state'],expected)
             rows.append({'fixture':name,'expected':expected,**result})
         if os.environ.get('QEV_FAST_REPORT'):
             Path(os.environ['QEV_FAST_REPORT']).write_text(json.dumps({'native_parity':True,'samples':rows},indent=2)+'\n')

@@ -4,8 +4,32 @@
   "owner": "HIGHCHOI",
   "branch": "codex/cc-73-webcam-response",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/73",
-  "scope": ["Assets/Webcam/Runtime/StudyTracker.cs", "Assets/Webcam/Runtime/LobbyStudyWebcam.cs", "Tools/study/StudyTests.cs", "Assets/Webcam/Editor/WebcamLobbyVerification.cs", "docs/study/RECORDS.md"],
-  "shared_files": ["Assets/Webcam/Runtime/LobbyStudyWebcam.cs"],
+  "scope": [
+    "Assets/Webcam/Runtime/StudyTracker.cs",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
+    "Tools/study/StudyTests.cs",
+    "Assets/Webcam/Editor/WebcamLobbyVerification.cs",
+    "docs/study/RECORDS.md",
+    "Tools/webcam/camera_presence.py",
+    "Tools/webcam/qev_backend.py",
+    "Tools/webcam/setup_qev.py",
+    "Tools/webcam/install_runtime.py",
+    "Tools/webcam/tests/test_fast.py",
+    "Tools/webcam/tests/test_qev_backend.py",
+    "Tools/distribution/prepare_runtime.py",
+    "Assets/Webcam/Runtime/LocalStudyProcess.cs",
+    "Assets/Webcam/Editor/StudySessionChecks.cs",
+    "Tools/webcam/README.md"
+  ],
+  "shared_files": [
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
+    "Assets/Webcam/Runtime/LocalStudyProcess.cs",
+    "Tools/webcam/qev_backend.py",
+    "Tools/distribution/prepare_runtime.py"
+  ],
   "depends_on": [],
-  "validation": ["웹캠 점수 시계열 회귀 및 공부시간 집계", "Unity 6000.4.5f1 Play Mode"]
+  "validation": [
+    "웹캠 점수 시계열 회귀 및 공부시간 집계",
+    "Unity 6000.4.5f1 Play Mode"
+  ]
 }

@@ -3,6 +3,12 @@
 확정 모델: `ken-jo/QEV-0.8B`, revision `3933310d0637b5721c05633cb07b7de5fd11d050`.
 공식 fast(16층 조기 종료 + 전용 exit16 head)만 실행한다. Compact/이전 VLM 실행기는 제거했다.
 
+## Unity 웹캠 판정
+
+로컬 SSDLite320의 사람 감지와 QEV를 함께 사용합니다. 사람이 검출되지 않으면 QEV가 화면에 실제 사람이 있는지 한 번 더 확인합니다. 사람의 활동이 모호할 때에는 손에 든 기기나 수면 자세를 추가로 확인합니다. Unity는 응답을 받는 즉시 상태를 표시하며, 공부시간은 별도로 안정화합니다.
+
+설치·배포 준비 시 torchvision의 [SSDLite320 MobileNetV3 COCO 가중치](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.detection.ssdlite320_mobilenet_v3_large.html)를 설치합니다. 게임 실행 중에는 추가 다운로드가 없습니다. 기존 개발 환경은 설치 도구를 다시 실행해 사람 감지 가중치를 추가할 수 있습니다. 가중치가 없는 환경에서도 QEV의 사람 유무 질문이 동작합니다.
+
 ## Unity에서 사용
 
 팀 Unity 버전은 **6000.4.5f1**이다. `Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity`를

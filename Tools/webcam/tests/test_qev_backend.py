@@ -19,6 +19,30 @@ class QEVContractTests(unittest.TestCase):
         self.assertEqual(question['type'], 'choice')
         self.assertEqual(set(question['criteria']), {'studying', 'phone', 'other', 'away', 'drowsy'})
 
+    def test_occupancy_and_pose_routing(self):
+        backend = self.backend()
+        self.assertEqual(backend.camera_scores({'occupancy': {'empty': .97}}.__getitem__, False)['away'], .97)
+        resting = {'activity': dict(studying=.57, phone=.04, drowsy=.35, other=.04),
+                   'posture': {'rest': .94}}
+        scores = backend.camera_scores(resting.__getitem__, True)
+        self.assertEqual(max(scores, key=scores.get), 'drowsy')
+        self.assertAlmostEqual(sum(scores.values()), 1)
+        reading = {**resting, 'posture': {'rest': .12}}
+        scores = backend.camera_scores(reading.__getitem__, True)
+        self.assertEqual(max(scores, key=scores.get), 'studying')
+        partial = {'occupancy': {'empty': .5}, 'full': dict(studying=.8, phone=.03, other=.02, away=.1, drowsy=.05)}
+        self.assertEqual(backend.camera_scores(partial.__getitem__, False), partial['full'])
+
+    def test_phone_confirmation_needs_visible_use(self):
+        backend = self.backend()
+        uncertain = dict(studying=.6, phone=.24, other=.10, drowsy=.06)
+        for handset, expected in ((.88,'phone'), (.20,'studying')):
+            with self.subTest(handset=handset):
+                answers = {'activity': uncertain, 'handset': {'handset': handset}}
+                scores = backend.camera_scores(answers.__getitem__, True)
+                self.assertEqual(max(scores, key=scores.get), expected)
+                self.assertAlmostEqual(sum(scores.values()), 1)
+
     def test_scores_are_checked_before_an_activity_is_accepted(self):
         backend = self.backend()
         answer = {'choice': 'phone', 'probabilities': {

@@ -11,6 +11,9 @@ public static class StudySessionChecks
         Check(s.Begin(true,true),"Seated start");int epoch=s.Epoch;
         Check(s.Apply(epoch,"drowsy"),"Accept current result");
         Check(s.Label=="자는중","Requested label");
+        Check(s.Apply(epoch,"away") && s.Label=="자리비움","Away appears on the first response");
+        Check(s.Apply(epoch,"phone") && s.Label=="휴대폰 사용중","Phone replaces away immediately");
+        Check(s.Apply(epoch,"studying") && s.Label=="공부중","Return to study updates immediately");
         s.Observe(false,true);Check(!s.Running,"Standing ends capture");
         Check(!s.Apply(epoch,"studying"),"Reject late response");
         s.Observe(true,true);Check(!s.Running,"Reseating does not restart");

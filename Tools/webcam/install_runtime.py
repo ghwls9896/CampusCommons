@@ -6,7 +6,7 @@ import subprocess
 import sys
 import venv
 
-APP_FILES = ('live.py', 'qev_backend.py', 'index.html', 'app.js', 'style.css')
+APP_FILES = ('live.py', 'qev_backend.py','camera_presence.py', 'index.html', 'app.js', 'style.css')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

@@ -21,6 +21,25 @@ public static class WebcamLobbyVerification
         EditorApplication.delayCall+=()=>{if(SessionState.GetBool(Pending,false))EditorApplication.update+=Tick;};
     }
     static void Check(bool value,string message){if(!value)throw new Exception(message);}
+    static void CheckImmediateHud()
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var type = typeof(LobbyStudyWebcam);
+        var session = (StudySession)type.GetField("session", fields).GetValue(study);
+        var apply = type.GetMethod("ApplyCameraFrame", fields);
+        var statusFor = type.GetMethod("StatusFor", fields);
+        Check(session.Begin(true, true), "Could not start fixture session");
+        foreach (string state in new[]{"studying","away","drowsy","phone","studying"})
+        {
+            string json = "{\"ok\":true,\"mode\":\"fast\",\"state\":\"" + state + "\",\"probabilities\":{\"" + state + "\":1}}";
+            Check((bool)apply.Invoke(study, new object[]{session.Epoch, Time.realtimeSinceStartupAsDouble, json}), "Response rejected");
+            Check(study.Status == StudySession.LabelFor(state) && (string)statusFor.Invoke(study,new object[]{player}) == study.Status,
+                "HUD did not change on first " + state + " response");
+        }
+        session.Stop();
+        Debug.Log("WEBCAM_IMMEDIATE_HUD_PASS");
+    }
+
     static void Tick()
     {
         if(!EditorApplication.isPlaying)return;
@@ -37,6 +56,7 @@ public static class WebcamLobbyVerification
                 if(Time.time-stageAt<.2f)return;
                 Check(study.IsAvailable,"Seated player should see Start");
                 Check(!study.IsRunning,"Seating must not start inference");
+                CheckImmediateHud();
                 var end=typeof(LobbyStudyWebcam).GetMethod("EndStudy");
                 Check(end!=null,"Exit action must release the actual seat");
                 end.Invoke(study,null);Check(!seatForTest.occupant,"Exit retained seat occupant");stage=2;stageAt=Time.time;
