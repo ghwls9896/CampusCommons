@@ -1,11 +1,11 @@
 # LP corner asset sources and licenses
 
-## Record player — redistribution blocked for review
+## Record player — current model
 
-- “Record player for vinyls”, by [assetfactory](https://sketchfab.com/assetfactory): <https://sketchfab.com/3d-models/record-player-for-vinyls-52104c38e5c843bd9405445b2fe4a30b>
-- Sketchfab API reports **Free Standard** as of 2026-11-29. [Sketchfab license terms](https://sketchfab.com/licenses) prohibit making licensed material available as standalone or extractable files. Public access to the FBX and textures in this PR therefore requires separate rights-holder permission; it is **not cleared**.
-- The downloaded FBX and textures were imported into Unity; local absolute path strings were removed from the FBX and Unity materials configured.
-- These files were already pushed to a public branch before provenance was established. Deleting them in a later commit alone would not remove earlier Git history. Do not merge until the maintainer resolves the license and prior-public-history issue.
+- “Record player turntable”, original model by Innerscene: <https://www.innerscene.com/tools/library/3d-parts/record-player-turntable-5d1f3bed>
+- License: [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). The source page explicitly permits modification and redistribution, including commercial use. [Library terms](https://www.innerscene.com/tools/library/terms).
+- Converted source GLB into Unity FBX; added a vinyl disc and centre label; created Unity materials and selected base-color textures from the source.
+- The previous Sketchfab Free Standard record player and textures are removed from the current tree. They were already published in earlier commits on the public PR branch, however; their older GitHub history remains accessible and requires separate maintainer action. A deletion commit alone does not erase published history.
 
 ## Speakers
 
