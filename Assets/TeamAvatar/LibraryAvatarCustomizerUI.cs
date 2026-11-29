@@ -12,9 +12,11 @@ namespace CampusCommons.GrandLibrary
     /// <summary>
     /// PR #33 + merged PR #59 integration.
     /// The account's campus_avatar_v1 (or its unsent pending copy) is authoritative.
-    /// A first-setup screen is shown only after a signup completed in this client.
-    /// Existing accounts without appearance metadata never get an unsolicited setup
-    /// screen or an automatic write of the default avatar to their account.
+    /// Fully saved/pending looks always win over onboarding.
+    /// Older/incomplete cloud looks (missing clothing-slot arrays) are first
+    /// applied in memory with safe missing-slot defaults, then offered the
+    /// first-setup screen. Nothing is uploaded until Complete is pressed.
+    /// It NEVER saves an initial look until the user presses Complete.
     /// </summary>
     [DefaultExecutionOrder(-100)]
     public class LibraryAvatarCustomizerUI : MonoBehaviour
@@ -41,8 +43,9 @@ namespace CampusCommons.GrandLibrary
         private string appearanceUser, appearanceKey;
 
         private bool firstSetupRequired;
-        private bool signupFlowObserved;
         private bool deferFirstSetupSave;
+        private bool loggedWaitingForAvatar;
+        private bool firstSetupGuiPainted;
 
         public bool IsOpen { get; private set; }
 
@@ -56,7 +59,9 @@ namespace CampusCommons.GrandLibrary
             avatar = avatarVisual.GetComponentInChildren<AvatarCustomization>(true);
             style = new LobbyAvatarStyle(avatarVisual.transform);
             if (!avatar)
-                Debug.LogWarning("[CampusCommons] Sunbox AvatarCustomization missing.");
+                Debug.LogWarning("[CC-33/v5] Sunbox AvatarCustomization missing. First setup cannot open.");
+            else
+                Debug.Log("[CC-33/v5] Avatar settings UI initialized. Waiting for account world entry.");
         }
 
         // Keep #59's C-key editing. Initial setup cannot be bypassed using C/ESC.
@@ -77,32 +82,9 @@ namespace CampusCommons.GrandLibrary
             if (!firstSetupRequired) IsOpen = false;
         }
 
-        private void ObserveSignupFlow(AccountGate gate)
-        {
-            if (!gate) return;
-            switch (gate.Page)
-            {
-                case AccountGate.Screen.SignupReceipt:
-                    // This screen is reached only after SignupAsync succeeded.
-                    signupFlowObserved = true;
-                    break;
-                case AccountGate.Screen.Login:
-                case AccountGate.Screen.Start:
-                case AccountGate.Screen.Signup:
-                case AccountGate.Screen.RecoveryEmail:
-                case AccountGate.Screen.RecoveryCode:
-                case AccountGate.Screen.NewPassword:
-                    // Prevent a signup attempt followed by a different user's login
-                    // from being treated as a newly created account.
-                    signupFlowObserved = false;
-                    break;
-            }
-        }
-
         private void LateUpdate()
         {
             AccountGate gate = AccountGate.Instance;
-            ObserveSignupFlow(gate);
             AccountSession session = gate != null && gate.Ready &&
                 gate.Session != null && gate.Session.IsAuthenticated &&
                 gate.Session.Profile != null &&
@@ -111,6 +93,7 @@ namespace CampusCommons.GrandLibrary
 
             if (session == null)
             {
+                loggedWaitingForAvatar = false;
                 appearanceSession = null;
                 appearanceUser = appearanceKey = null;
                 currentAppearance = pendingAppearance = null;
@@ -120,16 +103,23 @@ namespace CampusCommons.GrandLibrary
             }
 
             if (!avatar || style == null || avatar.AvatarReferences == null)
+            {
+                if (!loggedWaitingForAvatar)
+                {
+                    loggedWaitingForAvatar = true;
+                    Debug.LogWarning("[CC-33/v5] Login succeeded, but Sunbox avatar or its references " +
+                                     "are unavailable. Check the LibraryAvatar prefab and CAMPUS_SUNBOX_AVATAR.");
+                }
                 return;
+            }
+            loggedWaitingForAvatar = false;
 
             defaultAppearance ??= style.Capture();
             if (defaultAppearance == null) return;
 
             if (appearanceSession != session || appearanceUser != session.UserId)
             {
-                bool fromFreshSignup = signupFlowObserved;
-                signupFlowObserved = false;
-                RestoreAppearance(session, fromFreshSignup);
+                RestoreAppearance(session);
             }
 
             if (pendingAppearance != null &&
@@ -157,7 +147,7 @@ namespace CampusCommons.GrandLibrary
             catch (ArgumentException) { return null; }
         }
 
-        private void RestoreAppearance(AccountSession session, bool freshSignup)
+        private void RestoreAppearance(AccountSession session)
         {
             appearanceSession = session;
             appearanceUser = session.UserId;
@@ -179,17 +169,45 @@ namespace CampusCommons.GrandLibrary
                     session.QueueAvatarAppearance(pendingAppearance);
                 currentAppearance = style.Capture();
                 PlayerPrefs.DeleteKey(firstSetupKey);
+                Debug.Log("[CC-33/v5] FIRST_SETUP_SKIPPED: an unsent local appearance " +
+                          "was restored. This account has already been edited.");
                 return;
             }
 
             pendingAppearance = null;
 
-            // Existing account (even on a new PC): cloud metadata takes precedence.
-            if (session.SavedAvatarAppearance != null &&
-                style.Apply(session.SavedAvatarAppearance))
+            // Preserve #59's full cloud appearance first, including on a new PC.
+            // A partially saved cloud appearance may have body/skin/hair but no
+            // 5-slot clothing arrays. Such data is NOT a completed avatar setup.
+            // Preserve any usable fields IN MEMORY and open first setup to finish.
+            // Never upload a repaired shape automatically.
+            LobbyAppearance savedOnServer = session.SavedAvatarAppearance;
+            if (savedOnServer != null)
             {
+                if (style.Apply(savedOnServer))
+                {
+                    currentAppearance = style.Capture();
+                    PlayerPrefs.DeleteKey(firstSetupKey);
+                    Debug.Log("[CC-33/v5] FIRST_SETUP_SKIPPED: complete cloud appearance " +
+                              "restored from campus_avatar_v1.");
+                    return;
+                }
+
+                if (!savedOnServer.HasSlots && TryApplyPartialCloudAppearance(savedOnServer))
+                {
+                    // Body, skin, hair and any existing clothing data are still
+                    // represented in the preview. The partial record stays on
+                    // the server unchanged until the player clicks Complete.
+                    currentAppearance = style.Capture();
+                    Debug.LogWarning("[CC-33/v5] PARTIAL_CLOUD_APPEARANCE: missing " +
+                        "items/colors arrays were completed locally for preview only. " +
+                        "The existing server record has NOT been overwritten.");
+                    OpenFirstSetup(firstSetupKey, "incomplete cloud appearance");
+                    return;
+                }
+
                 currentAppearance = style.Capture();
-                PlayerPrefs.DeleteKey(firstSetupKey);
+                ReportCloudAppearanceFailure(savedOnServer);
                 return;
             }
 
@@ -199,23 +217,110 @@ namespace CampusCommons.GrandLibrary
             {
                 currentAppearance = style.Capture();
                 PlayerPrefs.DeleteKey(firstSetupKey);
-                SaveAppearance(true);
+                if (SaveAppearance(true))
+                    Debug.Log("[CC-33/v5] FIRST_SETUP_SKIPPED: previous #33 local appearance " +
+                              "migrated to the account save path.");
+                else
+                    Debug.LogWarning("[CC-33/v5] Previous #33 appearance was restored locally, " +
+                                     "but cloud save could not be queued.");
                 return;
             }
 
             currentAppearance = style.Capture();
+            OpenFirstSetup(firstSetupKey,
+                unfinishedFirstSetup ? "unfinished local setup" : "no saved appearance");
+        }
 
-            // Metadata absent is not proof that this is a new user. Existing
-            // accounts without cloud appearance should not be force-prompted.
-            if (!freshSignup && !unfinishedFirstSetup) return;
+        // Normalize only incomplete records. Complete cloud records never enter
+        // this path, and no cloud writes occur here. Preserve all supplied
+        // scalar fields and any slots present; fill ONLY missing array entries
+        // from the current starter outfit so LobbyAvatarStyle.Apply can run.
+        private bool TryApplyPartialCloudAppearance(LobbyAppearance partial)
+        {
+            if (partial == null || partial.HasSlots ||
+                partial.body < 0 || partial.body > 1 || style == null)
+                return false;
 
-            PlayerPrefs.SetInt(firstSetupKey, 1);
-            PlayerPrefs.Save();
-            ApplyStarterClothes(avatar.CurrentGender);
-            currentAppearance = style.Capture();
+            LobbyAppearance starter = style.Capture();
+            if (starter == null || !starter.HasSlots) return false;
+
+            LobbyAppearance merged = new LobbyAppearance
+            {
+                body = partial.body,
+                skin = partial.skin,
+                hair = partial.hair,
+                hair_color = partial.hair_color,
+                items = new string[LobbyAppearance.SlotCount],
+                colors = new int[LobbyAppearance.SlotCount]
+            };
+            for (int i = 0; i < LobbyAppearance.SlotCount; i++)
+            {
+                bool savedItemPresent = partial.items != null && i < partial.items.Length;
+                bool savedColorPresent = partial.colors != null && i < partial.colors.Length;
+                merged.items[i] = savedItemPresent
+                    ? partial.items[i] ?? "" : starter.items[i] ?? "";
+                merged.colors[i] = savedColorPresent
+                    ? partial.colors[i] : savedItemPresent ? 0 : starter.colors[i];
+            }
+
+            // The current player model stays unchanged if its catalogue can't
+            // accept the partial appearance; the cloud record is never changed.
+            return style.Apply(merged);
+        }
+
+        private void OpenFirstSetup(string firstSetupKey, string reason)
+        {
+            // Do not call ApplyStarterClothes: Unity may have an unavailable
+            // Sunbox item and block IMGUI initialization. Existing visual state
+            // is already either the starter outfit or a reconstructed partial.
             firstSetupRequired = true;
             IsOpen = true;
+            firstSetupGuiPainted = false;
             scroll = Vector2.zero;
+            PlayerPrefs.SetInt(firstSetupKey, 1);
+            PlayerPrefs.Save();
+            Debug.Log("[CC-33/v5] FIRST_SETUP_OPEN: " + reason +
+                      ". No cloud appearance was overwritten.");
+        }
+
+        // Diagnose #59 server appearance without logging identifying account data.
+        // This method is read-only: it does not reset, upload, or overwrite an appearance.
+        private void ReportCloudAppearanceFailure(LobbyAppearance saved)
+        {
+            var refs = avatar != null ? avatar.AvatarReferences : null;
+            int items = saved != null && saved.items != null ? saved.items.Length : -1;
+            int colors = saved != null && saved.colors != null ? saved.colors.Length : -1;
+            int body = saved != null ? saved.body : -1;
+            int maleSkins = refs != null && refs.MaleSkinMaterials != null
+                ? refs.MaleSkinMaterials.Length : -1;
+            int femaleSkins = refs != null && refs.FemaleSkinMaterials != null
+                ? refs.FemaleSkinMaterials.Length : -1;
+            int hairs = refs != null && refs.HairItems != null
+                ? refs.HairItems.Length : -1;
+            int catalog = -1;
+            if (refs != null && refs.AvailableClothingItems != null)
+            {
+                catalog = 0;
+                foreach (var entry in refs.AvailableClothingItems) catalog++;
+            }
+
+            string reason;
+            if (saved == null || !saved.HasSlots)
+                reason = "INVALID_SLOTS: saved items/colors must contain 5 entries each";
+            else if (body < 0 || body > 1)
+                reason = "INVALID_BODY: saved body must be 0 or 1";
+            else if (hairs <= 0)
+                reason = "MISSING_HAIR_CATALOG: AvatarReferences.HairItems not configured";
+            else if ((body == 0 ? maleSkins : femaleSkins) <= 0)
+                reason = "MISSING_SKIN_MATERIALS: saved body's Sunbox skin list is empty";
+            else
+                reason = "UNEXPECTED_APPLY_FAILURE: inspect LobbyAvatarStyle.Apply";
+
+            Debug.LogError("[CC-33/v5] CLOUD_APPEARANCE_INCOMPATIBLE " + reason +
+                " | body=" + body + " items=" + items + " colors=" + colors +
+                " maleSkins=" + maleSkins + " femaleSkins=" + femaleSkins +
+                " hairs=" + hairs + " availableClothes=" + catalog +
+                ". Existing server data was preserved. Do not delete all PlayerPrefs or account records.");
         }
 
         private bool TryRestoreLegacyAppearance(string userId)
@@ -244,22 +349,25 @@ namespace CampusCommons.GrandLibrary
             catch (ArgumentException) { return false; }
         }
 
-        private void SaveAppearance(bool force = false)
+        private bool SaveAppearance(bool force = false)
         {
             // Onboarding previews stay local until the user clicks Complete.
-            if (deferFirstSetupSave && !force) return;
+            if (deferFirstSetupSave && !force) return false;
             if (appearanceSession == null || !appearanceSession.IsAuthenticated ||
                 appearanceUser != appearanceSession.UserId ||
-                string.IsNullOrEmpty(appearanceKey) || style == null) return;
+                string.IsNullOrEmpty(appearanceKey) || style == null) return false;
 
             LobbyAppearance selected = style.Capture();
-            if (selected == null || (!force && selected.Matches(currentAppearance)))
-                return;
+            if (selected == null || !selected.HasSlots ||
+                (!force && selected.Matches(currentAppearance)))
+                return false;
 
             currentAppearance = pendingAppearance = selected;
+            // Save a crash-safe local pending copy first, then queue #59 cloud save.
             PlayerPrefs.SetString(appearanceKey, JsonUtility.ToJson(selected));
             PlayerPrefs.Save();
             appearanceSession.QueueAvatarAppearance(selected);
+            return true;
         }
 
         private void FirstSetupEdit(Action edit)
@@ -275,11 +383,19 @@ namespace CampusCommons.GrandLibrary
             if (!firstSetupRequired || appearanceSession == null ||
                 !appearanceSession.IsAuthenticated) return;
             // Force persistence even if the player accepted the default look.
-            SaveAppearance(true);
+            // Do not dismiss onboarding when no valid appearance could be queued.
+            if (!SaveAppearance(true))
+            {
+                Debug.LogError("[CC-33/v5] FIRST_SETUP_SAVE_FAILED: avatar capture or " +
+                               "authenticated session is not ready; setup remains open.");
+                return;
+            }
             PlayerPrefs.DeleteKey(FirstSetupPendingKeyPrefix + appearanceUser);
             PlayerPrefs.Save();
             firstSetupRequired = false;
             IsOpen = false;
+            Debug.Log("[CC-33/v5] FIRST_SETUP_COMPLETED: submitted via #59 account " +
+                      "appearance save path. Re-login should restore this look.");
         }
 
         private static int Wrap(int value, int count) =>
@@ -407,84 +523,93 @@ namespace CampusCommons.GrandLibrary
             GUILayout.Space(8);
         }
 
-        private void DrawFirstSetup()
+        // The initial setup and the C-key editor intentionally share one UI.
+        // Shop clothing/accessory controls must NOT appear in this window.
+        // During the very first setup nothing is saved until Complete; when
+        // reopening with C, #59 saves every change through campus_avatar_v1.
+        private void EditBodySkinHair(Action edit)
         {
-            GUILayout.Label("로비 입장을 환영합니다!");
-            GUILayout.Label("몸체·피부·머리를 정한 뒤 '설정 완료'를 눌러 주세요.");
-            GUILayout.Space(10);
-            GUILayout.Label("몸체 선택");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("남성", GUILayout.Height(36)))
-                FirstSetupEdit(() => ChangeGender(AvatarCustomization.AvatarGender.Male));
-            if (GUILayout.Button("여성", GUILayout.Height(36)))
-                FirstSetupEdit(() => ChangeGender(AvatarCustomization.AvatarGender.Female));
-            GUILayout.EndHorizontal();
-            GUILayout.Space(8);
-            if (GUILayout.Button("피부색 변경", GUILayout.Height(34)))
-                FirstSetupEdit(ChangeSkin);
-            GUILayout.Space(10);
-            GUILayout.Label("머리 선택");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("이전 헤어", GUILayout.Height(34)))
-                FirstSetupEdit(() => ChangeHair(-1));
-            if (GUILayout.Button("다음 헤어", GUILayout.Height(34)))
-                FirstSetupEdit(() => ChangeHair(1));
-            GUILayout.EndHorizontal();
-            if (GUILayout.Button("머리색 변경", GUILayout.Height(34)))
-                FirstSetupEdit(ChangeHairColor);
-            GUILayout.Space(14);
-            GUILayout.Label("기본 의상은 고정됩니다. 완료 후 C키로 다시 변경할 수 있습니다.");
-            if (GUILayout.Button("설정 완료 · 로비 시작", GUILayout.Height(42)))
-                FinishFirstSetup();
+            if (firstSetupRequired) FirstSetupEdit(edit);
+            else edit?.Invoke();
         }
 
-        private void DrawExistingEditor()
+        private void DrawBodySkinHairSettings()
         {
-            if (GUILayout.Button("닫기")) Close();
-            if (appearanceSession?.AvatarSaveFailed == true)
-            {
-                if (GUILayout.Button("외형 저장 다시 시도"))
-                    _ = appearanceSession.FlushAvatarAppearanceAsync();
-            }
-            else if (appearanceSession?.AvatarSavePending == true)
-                GUILayout.Label("외형 저장 중…");
+            GUILayout.Label(firstSetupRequired
+                ? "로비 입장을 환영합니다!"
+                : "캐릭터 외형 변경");
+            GUILayout.Label("몸체·피부·머리만 변경할 수 있습니다.");
+            GUILayout.Space(10f);
 
             GUILayout.Label("몸체 선택");
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("남성")) ChangeGender(AvatarCustomization.AvatarGender.Male);
-            if (GUILayout.Button("여성")) ChangeGender(AvatarCustomization.AvatarGender.Female);
+            if (GUILayout.Button("남성", GUILayout.Height(36f)))
+                EditBodySkinHair(() => ChangeGender(AvatarCustomization.AvatarGender.Male));
+            if (GUILayout.Button("여성", GUILayout.Height(36f)))
+                EditBodySkinHair(() => ChangeGender(AvatarCustomization.AvatarGender.Female));
             GUILayout.EndHorizontal();
-            if (GUILayout.Button("피부색 변경")) ChangeSkin();
-            GUILayout.Space(10);
-            GUILayout.Label("헤어스타일");
+            GUILayout.Space(8f);
+
+            if (GUILayout.Button("피부색 변경", GUILayout.Height(34f)))
+                EditBodySkinHair(ChangeSkin);
+
+            GUILayout.Space(10f);
+            GUILayout.Label("머리 선택");
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("이전 헤어")) ChangeHair(-1);
-            if (GUILayout.Button("다음 헤어")) ChangeHair(1);
+            if (GUILayout.Button("이전 헤어", GUILayout.Height(34f)))
+                EditBodySkinHair(() => ChangeHair(-1));
+            if (GUILayout.Button("다음 헤어", GUILayout.Height(34f)))
+                EditBodySkinHair(() => ChangeHair(1));
             GUILayout.EndHorizontal();
-            if (GUILayout.Button("머리색 변경")) ChangeHairColor();
-            GUILayout.Space(10);
-            GUILayout.Label("의상");
-            ClothingRow("상의", SlotType.Top);
-            ClothingRow("하의", SlotType.Bottom);
-            ClothingRow("신발", SlotType.Shoes);
-            ClothingRow("안경", SlotType.Glasses);
-            ClothingRow("모자", SlotType.Hat);
+            if (GUILayout.Button("머리색 변경", GUILayout.Height(34f)))
+                EditBodySkinHair(ChangeHairColor);
+
+            GUILayout.Space(14f);
+            GUILayout.Label("의상·신발·모자·안경은 이 화면에서 변경할 수 없습니다.");
+            GUILayout.Space(6f);
+
+            if (!firstSetupRequired)
+            {
+                // #59's account appearance persistence is retained.
+                if (appearanceSession?.AvatarSaveFailed == true)
+                {
+                    if (GUILayout.Button("외형 저장 다시 시도", GUILayout.Height(32f)))
+                        _ = appearanceSession.FlushAvatarAppearanceAsync();
+                }
+                else if (appearanceSession?.AvatarSavePending == true)
+                    GUILayout.Label("외형 저장 중…");
+            }
+
+            if (GUILayout.Button(firstSetupRequired
+                    ? "설정 완료 · 로비 시작"
+                    : "설정 완료 · 닫기", GUILayout.Height(42f)))
+            {
+                if (firstSetupRequired) FinishFirstSetup();
+                else Close();
+            }
         }
 
         private void OnGUI()
         {
             if (!IsOpen || avatar == null || avatar.AvatarReferences == null)
                 return;
-            float width = Mathf.Min(firstSetupRequired ? 410f : 360f, Screen.width - 20f);
-            float top = firstSetupRequired && Screen.height >= 580 ? 166f : 35f;
+            if (firstSetupRequired && !firstSetupGuiPainted &&
+                Event.current.type == EventType.Repaint)
+            {
+                firstSetupGuiPainted = true;
+                Debug.Log("[CC-33/v5] FIRST_SETUP_DRAWN: the Unity IMGUI first-setup " +
+                          "window reached OnGUI/Repaint.");
+            }
+            // Identical dimensions and position for first setup and later C-key edits.
+            float width = Mathf.Min(410f, Screen.width - 20f);
+            float top = Screen.height >= 580 ? 166f : 35f;
             Rect panel = new Rect(Mathf.Max(10f, Screen.width - width - 10f),
                 top, width, Mathf.Max(160f, Screen.height - top - 15f));
-            GUI.Box(panel, firstSetupRequired ? "최초 캐릭터 설정" : "캐릭터 커스터마이징");
+            GUI.Box(panel, "캐릭터 설정");
             GUILayout.BeginArea(new Rect(panel.x + 10f, panel.y + 28f,
                 panel.width - 20f, panel.height - 38f));
             scroll = GUILayout.BeginScrollView(scroll);
-            if (firstSetupRequired) DrawFirstSetup();
-            else DrawExistingEditor();
+            DrawBodySkinHairSettings();
             GUILayout.EndScrollView();
             GUILayout.EndArea();
         }
