@@ -49304,6 +49304,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 387893358}
+  - component: {fileID: 387893359}
   m_Layer: 0
   m_Name: Study Seating
   m_TagString: Untagged
@@ -49332,6 +49333,18 @@ Transform:
   - {fileID: 1667674363}
   m_Father: {fileID: 1912744081}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &387893359
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 387893357}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d99f171bb4de4eb4b2e2b12e52063d70, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CampusCommons.GrandLibrary.StudySeatGroup
 --- !u!1 &387916266
 GameObject:
   m_ObjectHideFlags: 0
