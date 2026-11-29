@@ -48,7 +48,7 @@ namespace CampusCommons.Webcam
         StudyStore store;
         StudyRecord active;
         string owner, legacyPath;
-        double timeAnchor, nextSave, nextSync, nextOpen;
+        double nextClockTick, timeAnchor, nextSave, nextSync, nextOpen;
         long utcAnchor, summaryDay = -1, displayedDay = -1;
         bool syncing, storageFailed, summaryRequested, retryRejected;
         bool showHistory;
@@ -145,7 +145,7 @@ namespace CampusCommons.Webcam
             return Available;
         }
 
-        public void Observe(double capturedAt, double[] scores)
+        public void Observe(double resultAt, double[] scores, string decision = null)
         {
             if (active == null) return;
             var gate = AccountGate.Instance;
@@ -155,18 +155,33 @@ namespace CampusCommons.Webcam
                 return;
             }
 
-            Tracker.Observe(capturedAt, scores);
-            Tracker.DrainIntervals(interval => store.Append(active,
-                utcAnchor + (long)Math.Round((interval.Start - timeAnchor) * 1000),
-                utcAnchor + (long)Math.Round((interval.End - timeAnchor) * 1000),
-                interval.State));
-            SessionMilliseconds = (long)Math.Round(Tracker.StudySeconds * 1000);
+            if (!Tracker.Observe(resultAt, scores, decision)) return;
+            FlushIntervals();
+            ScheduleClockTick(resultAt);
+        }
+
+        void ScheduleClockTick(double now)
+        {
+            nextClockTick = now + (1000 - SessionMilliseconds % 1000) / 1000d;
+        }
+
+        void FlushIntervals()
+        {
+            Tracker.DrainIntervals(interval =>
+            {
+                long start = utcAnchor + (long)Math.Round((interval.Start - timeAnchor) * 1000);
+                long end = utcAnchor + (long)Math.Round((interval.End - timeAnchor) * 1000);
+                store.Append(active, start, end, interval.State);
+                if (interval.State == "studying") SessionMilliseconds += end - start;
+            });
             RefreshToday();
         }
 
         public void Finish()
         {
             if (active == null) return;
+            Tracker.Advance(Time.realtimeSinceStartupAsDouble);
+            FlushIntervals();
             Tracker.Break();
             active.ended_ms = LastObservedEnd(active);
             active = null;
@@ -208,6 +223,15 @@ namespace CampusCommons.Webcam
             }
 
             double now = Time.realtimeSinceStartupAsDouble;
+            if (active != null && Tracker.Label == "studying" && now >= nextClockTick)
+            {
+                if (Tracker.Advance(now))
+                {
+                    FlushIntervals();
+                    ScheduleClockTick(now);
+                }
+                else nextClockTick = now + 1;
+            }
             if (active != null && now >= nextSave)
             {
                 Persist();

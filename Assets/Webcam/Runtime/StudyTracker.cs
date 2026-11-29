@@ -32,7 +32,6 @@ namespace CampusCommons.Webcam
     {
         const double EvidenceWindow = 3;
         const double RecentWeightSeconds = .8;
-        const double StudyConfirmation = 3;
         const double NonstudyConfirmation = 2;
         const double DrowsyConfirmation = 3;
         const double StrongActivityScore = .60;
@@ -44,15 +43,14 @@ namespace CampusCommons.Webcam
 
         sealed class Sample
         {
-            public double CapturedAt;
+            public double ResultAt;
             public double[] Scores;
         }
 
         readonly List<Sample> samples = new List<Sample>();
         readonly List<StudyInterval> intervals = new List<StudyInterval>();
-        double lastCapture = double.NaN;
-        double committedUntil, timeCandidateSince, labelCandidateSince;
-        bool studying, timeTransitionPending;
+        double lastResult = double.NaN;
+        double committedUntil, labelCandidateSince;
         string labelCandidate;
         string strongActivity;
         int consecutiveStrongFrames;
@@ -60,24 +58,29 @@ namespace CampusCommons.Webcam
         public double StudySeconds { get; private set; }
         public string Label { get; private set; }
 
-        public void Observe(double capturedAt, double[] scores)
+        public bool Observe(double resultAt, double[] scores, string decision = null)
         {
-            if (double.IsNaN(capturedAt) || double.IsInfinity(capturedAt) || !ValidScores(scores)) return;
-            if (capturedAt <= lastCapture) return;
-            double gap = capturedAt - lastCapture;
+            if (double.IsNaN(resultAt) || double.IsInfinity(resultAt) || !ValidScores(scores)) return false;
+            if (resultAt <= lastResult || resultAt < committedUntil) return false;
+            int winner = 0;
+            for (int i = 1; i < scores.Length; i++)
+                if (scores[i] > scores[winner]) winner = i;
+            if (decision == null) decision = States[winner];
+            int chosen = Array.IndexOf(States, decision);
+            if (chosen < 0 || scores[chosen] < scores[winner]) return false;
+
+            Advance(resultAt);
+            double gap = resultAt - lastResult;
             if (gap > MaxActivitySampleGap) Break();
             else if (gap > EvidenceWindow) ResetTimeWindow();
-            if (double.IsNaN(lastCapture)) committedUntil = capturedAt;
-            lastCapture = capturedAt;
+            committedUntil = lastResult = resultAt;
 
-            samples.RemoveAll(sample => capturedAt - sample.CapturedAt > EvidenceWindow);
-            samples.Add(new Sample { CapturedAt = capturedAt, Scores = (double[])scores.Clone() });
+            samples.RemoveAll(sample => resultAt - sample.ResultAt > EvidenceWindow);
+            samples.Add(new Sample { ResultAt = resultAt, Scores = (double[])scores.Clone() });
             var weightedScores = new double[States.Length];
-            double totalWeight = 0;
             foreach (var sample in samples)
             {
-                double weight = Math.Exp((sample.CapturedAt - capturedAt) / RecentWeightSeconds);
-                totalWeight += weight;
+                double weight = Math.Exp((sample.ResultAt - resultAt) / RecentWeightSeconds);
                 for (int i = 0; i < States.Length; i++) weightedScores[i] += weight * sample.Scores[i];
             }
 
@@ -94,47 +97,37 @@ namespace CampusCommons.Webcam
             strongActivity = activity;
             if (activity != null && consecutiveStrongFrames < 3) consecutiveStrongFrames++;
             bool confirmedActivity = consecutiveStrongFrames >= (activity == "drowsy" ? 3 : 2);
-            bool studyEvidence = activity == null && weightedScores[0] > totalWeight * .5;
-            string candidate = studyEvidence ? Studying : best == 0 ? Other : States[best];
+            if (decision == Studying)
+            {
+                Label = Studying;
+                labelCandidate = null;
+                return true;
+            }
+
+            // Stop credit at the very first nonstudy result, even while its more
+            // specific history category (phone, away or drowsy) is being confirmed.
+            if (Label == null || Label == Studying) Label = Other;
+            string candidate = best == 0 ? Other : States[best];
             if (candidate != labelCandidate)
             {
                 labelCandidate = candidate;
-                labelCandidateSince = capturedAt;
+                labelCandidateSince = resultAt;
             }
-            double labelDelay = candidate == "drowsy" ? DrowsyConfirmation :
-                candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
+            double labelDelay = candidate == "drowsy" ? DrowsyConfirmation : NonstudyConfirmation;
             if (confirmedActivity) Label = activity;
-            else if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
-
-            if (studyEvidence == studying)
-            {
-                timeTransitionPending = false;
-                Commit(capturedAt, RecordedState());
-            }
-            else
-            {
-                if (!timeTransitionPending)
-                {
-                    timeTransitionPending = true;
-                    timeCandidateSince = capturedAt;
-                }
-                double timeDelay = studyEvidence ? StudyConfirmation : NonstudyConfirmation;
-                if (confirmedActivity || capturedAt - timeCandidateSince >= timeDelay)
-                {
-                    Commit(timeCandidateSince, studying ? Studying : Other);
-                    studying = studyEvidence;
-                    timeTransitionPending = false;
-                    Commit(capturedAt, RecordedState());
-                }
-            }
-
-            if (!studying && !timeTransitionPending && Label == Studying) Label = Other;
+            else if (resultAt - labelCandidateSince >= labelDelay) Label = candidate;
+            return true;
         }
 
-        string RecordedState()
+        public bool Advance(double now)
         {
-            if (studying) return Studying;
-            return Label == null || Label == Studying ? Other : Label;
+            if (Label == null || double.IsNaN(now) || double.IsInfinity(now)) return false;
+            double end = Math.Min(now, lastResult + EvidenceWindow);
+            if (end <= committedUntil) return false;
+            if (Label == Studying) StudySeconds += end - committedUntil;
+            intervals.Add(new StudyInterval { Start = committedUntil, End = end, State = Label });
+            committedUntil = end;
+            return true;
         }
 
         static bool ValidScores(double[] scores)
@@ -147,14 +140,6 @@ namespace CampusCommons.Webcam
                 sum += score;
             }
             return Math.Abs(sum - 1) <= .001;
-        }
-
-        void Commit(double end, string state)
-        {
-            if (end <= committedUntil) return;
-            if (state == Studying) StudySeconds += end - committedUntil;
-            intervals.Add(new StudyInterval { Start = committedUntil, End = end, State = state });
-            committedUntil = end;
         }
 
         internal void DrainIntervals(Action<StudyInterval> consume)
@@ -172,10 +157,9 @@ namespace CampusCommons.Webcam
 
         void ResetTimeWindow()
         {
-            // An unresolved transition or a gap provides no additional observed time.
             samples.Clear();
-            studying = timeTransitionPending = false;
-            lastCapture = double.NaN;
+            lastResult = double.NaN;
+            committedUntil = 0;
             Label = labelCandidate = null;
         }
     }

@@ -154,7 +154,7 @@ namespace CampusCommons.Webcam
                     yield return null;continue;
                 }
                 session.FrameSeen(Time.realtimeSinceStartup);
-                double captured=Time.realtimeSinceStartupAsDouble;float began=Time.realtimeSinceStartup;byte[] bytes;
+                float began=Time.realtimeSinceStartup;byte[] bytes;
                 try{bytes=WebcamFrameEncoder.Encode(cameraTexture);}
                 catch(Exception){Fail("카메라 프레임을 읽지 못했습니다.");yield break;}
                 request=new UnityWebRequest(local.Origin+"/api/infer","POST");
@@ -165,21 +165,21 @@ namespace CampusCommons.Webcam
                 string json = request.result == UnityWebRequest.Result.Success ? request.downloadHandler.text : null;
                 request.Dispose();request=null;
                 if (!session.Running || epoch != session.Epoch) yield break;
-                if (!ApplyCameraFrame(epoch, captured, json)) { Fail("분석 오류입니다. 다시 시작해 주세요."); yield break; }
+                if (!ApplyCameraFrame(epoch, Time.realtimeSinceStartupAsDouble, json)) { Fail("분석 오류입니다. 다시 시작해 주세요."); yield break; }
                 // Sample the next fresh frame after inference; never queue camera requests.
                 float wait=.5f-(Time.realtimeSinceStartup-began);
                 if(wait>0)yield return new WaitForSecondsRealtime(wait);
             }
         }
-        bool ApplyCameraFrame(int epoch, double captured, string json)
+        bool ApplyCameraFrame(int epoch, double resultAt, string json)
         {
             var decision = DecodeDecision(json);
             if (decision == null || !session.Apply(epoch, decision.state)) return false;
-            // Both HUD views read session.Label immediately. Accounting has its own confirmation window.
+            // The visible label and the timer switch at the same valid response.
             message = "";
             var scores = decision.probabilities;
-            StudyRecordService.Instance.Observe(captured,
-                new double[]{scores.studying,scores.phone,scores.other,scores.away,scores.drowsy});
+            StudyRecordService.Instance.Observe(resultAt,
+                new double[]{scores.studying,scores.phone,scores.other,scores.away,scores.drowsy}, decision.state);
             return true;
         }
 
