@@ -34,7 +34,9 @@ namespace CampusCommons.Webcam
         const double RecentWeightSeconds = .8;
         const double StudyConfirmation = 3;
         const double NonstudyConfirmation = 2;
-        const double DrowsyConfirmation = 8;
+        const double DrowsyConfirmation = 3;
+        const double StrongActivityScore = .60;
+        const double MaxActivitySampleGap = 8;
         const string Studying = "studying";
         const string Other = "other";
 
@@ -52,6 +54,8 @@ namespace CampusCommons.Webcam
         double committedUntil, timeCandidateSince, labelCandidateSince;
         bool studying, timeTransitionPending;
         string labelCandidate;
+        string strongActivity;
+        int consecutiveStrongFrames;
 
         public double StudySeconds { get; private set; }
         public string Label { get; private set; }
@@ -60,7 +64,9 @@ namespace CampusCommons.Webcam
         {
             if (double.IsNaN(capturedAt) || double.IsInfinity(capturedAt) || !ValidScores(scores)) return;
             if (capturedAt <= lastCapture) return;
-            if (capturedAt - lastCapture > EvidenceWindow) Break();
+            double gap = capturedAt - lastCapture;
+            if (gap > MaxActivitySampleGap) Break();
+            else if (gap > EvidenceWindow) ResetTimeWindow();
             if (double.IsNaN(lastCapture)) committedUntil = capturedAt;
             lastCapture = capturedAt;
 
@@ -79,8 +85,16 @@ namespace CampusCommons.Webcam
             for (int i = 1; i < States.Length; i++)
                 if (weightedScores[i] > weightedScores[best]) best = i;
 
-            // Group nonstudy evidence so alternating activities cannot keep a study interval open.
-            bool studyEvidence = weightedScores[0] > totalWeight * .5;
+            // The camera sends one result at a time. Use fresh, decisive frames for
+            // these visible activities instead of waiting out the smoothing window.
+            string activity = scores[1] >= StrongActivityScore ? "phone" :
+                scores[3] >= StrongActivityScore ? "away" :
+                scores[4] >= StrongActivityScore ? "drowsy" : null;
+            if (activity == null || activity != strongActivity) consecutiveStrongFrames = 0;
+            strongActivity = activity;
+            if (activity != null && consecutiveStrongFrames < 3) consecutiveStrongFrames++;
+            bool confirmedActivity = consecutiveStrongFrames >= (activity == "drowsy" ? 3 : 2);
+            bool studyEvidence = activity == null && weightedScores[0] > totalWeight * .5;
             string candidate = studyEvidence ? Studying : best == 0 ? Other : States[best];
             if (candidate != labelCandidate)
             {
@@ -89,7 +103,8 @@ namespace CampusCommons.Webcam
             }
             double labelDelay = candidate == "drowsy" ? DrowsyConfirmation :
                 candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
+            if (confirmedActivity) Label = activity;
+            else if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
 
             if (studyEvidence == studying)
             {
@@ -104,7 +119,7 @@ namespace CampusCommons.Webcam
                     timeCandidateSince = capturedAt;
                 }
                 double timeDelay = studyEvidence ? StudyConfirmation : NonstudyConfirmation;
-                if (capturedAt - timeCandidateSince >= timeDelay)
+                if (confirmedActivity || capturedAt - timeCandidateSince >= timeDelay)
                 {
                     Commit(timeCandidateSince, studying ? Studying : Other);
                     studying = studyEvidence;
@@ -149,6 +164,13 @@ namespace CampusCommons.Webcam
         }
 
         public void Break()
+        {
+            strongActivity = null;
+            consecutiveStrongFrames = 0;
+            ResetTimeWindow();
+        }
+
+        void ResetTimeWindow()
         {
             // An unresolved transition or a gap provides no additional observed time.
             samples.Clear();

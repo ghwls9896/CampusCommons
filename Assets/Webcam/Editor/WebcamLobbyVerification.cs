@@ -29,7 +29,7 @@ public static class WebcamLobbyVerification
                 if(Time.timeSinceLevelLoad<2)return;
                 player=UnityEngine.Object.FindAnyObjectByType<Player>();study=UnityEngine.Object.FindAnyObjectByType<LobbyStudyWebcam>();
                 Check(player && study,"Player/bootstrap missing");study.SendMessage("OnApplicationFocus",false);Check(!study.IsRunning,"Analysis must never auto-start");
-                var seat=UnityEngine.Object.FindObjectsByType<Seat>().First(x=>!x.occupant && Mathf.Abs(x.transform.position.x)<30);
+                var seat=UnityEngine.Object.FindObjectsByType<Seat>().First(x=>!x.occupant && x.GetComponentInParent<StudySeatGroup>());
                 seatForTest=seat;
                 var body=player.GetComponent<CharacterController>();body.enabled=false;player.transform.position=seat.transform.position-Vector3.up*.6f;body.enabled=true;
                 Check(player.TrySit(seat),"Actual lobby seat failed");stage=1;stageAt=Time.time;

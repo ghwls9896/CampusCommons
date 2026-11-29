@@ -173,7 +173,8 @@ namespace CampusCommons.Webcam
                 string stable=records.Tracker?.Label;
                 if(stable!=null){if(!session.Apply(epoch,stable))yield break;message="";}
                 else message="분석 중";
-                float wait=1-(Time.realtimeSinceStartup-began);
+                // Sample the next fresh frame after inference; never queue camera requests.
+                float wait=.5f-(Time.realtimeSinceStartup-began);
                 if(wait>0)yield return new WaitForSecondsRealtime(wait);
             }
         }
