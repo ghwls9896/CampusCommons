@@ -1,0 +1,11 @@
+{
+  "id": "cc-73",
+  "title": "웹캠 단독 비공부 상태 전환 지연 단축",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-73-webcam-response",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/73",
+  "scope": ["Assets/Webcam/Runtime/StudyTracker.cs", "Assets/Webcam/Runtime/LobbyStudyWebcam.cs", "Tools/study/StudyTests.cs", "docs/study/RECORDS.md"],
+  "shared_files": ["Assets/Webcam/Runtime/LobbyStudyWebcam.cs"],
+  "depends_on": [],
+  "validation": ["웹캠 점수 시계열 회귀 및 공부시간 집계", "Unity 6000.4.5f1 Play Mode"]
+}
