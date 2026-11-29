@@ -4,9 +4,10 @@ using CampusCommons.GrandLibrary;
 using CampusCommons.TeamProgression;
 
 /// <summary>
-/// 3 x 4 inventory. One reward is visible for each authenticated level Lv.5-15.
-/// Right-click an owned slot to equip/unequip. The bottom hotbar and old
-/// EQUIPMENT box are intentionally hidden; avatar preview is enlarged.
+/// 3 x 4 tabbed inventory. Effect tab shows the Lv.5-15 reward items;
+/// Fashion 1 and Fashion 2 each reserve 12 empty slots for shop items.
+/// Right-clicking Effect items preserves existing equip/unequip behavior.
+/// Avatar preview stays visible in all 3 tabs; no bottom hotbar/EQUIPMENT UI.
 /// </summary>
 [DefaultExecutionOrder(-50)]
 public class LibraryInventoryUI : MonoBehaviour
@@ -20,6 +21,9 @@ public class LibraryInventoryUI : MonoBehaviour
     private const int Columns = 3;
     private const int Rows = 4;
     private const int SlotCount = Columns * Rows;
+
+    private enum InventoryTab { Effect, Fashion1, Fashion2 }
+    private InventoryTab currentTab = InventoryTab.Effect;
 
     private Player player;
     private LibraryAvatarPreview preview;
@@ -56,7 +60,11 @@ public class LibraryInventoryUI : MonoBehaviour
 
     public void SetOpen(bool open)
     {
+        bool wasOpen = IsOpen;
         IsOpen = open && CanUseInput;
+        // Opening the inventory starts on the Effect tab every time.
+        if (IsOpen && !wasOpen)
+            currentTab = InventoryTab.Effect;
         if (preview == null)
             preview = GetComponent<LibraryAvatarPreview>();
         if (preview != null)
@@ -73,8 +81,7 @@ public class LibraryInventoryUI : MonoBehaviour
 
         if (Input.GetKeyDown(KeyCode.I)) SetOpen(!IsOpen);
 
-        if (IsOpen && (Input.GetKeyDown(KeyCode.Escape) ||
-                       Input.GetKeyDown(KeyCode.C)))
+        if (IsOpen && Input.GetKeyDown(KeyCode.Escape))
             SetOpen(false);
     }
 
@@ -178,12 +185,23 @@ public class LibraryInventoryUI : MonoBehaviour
         DrawInventory();
     }
 
+    private void DrawTabButton(Rect area, InventoryTab tab, string label)
+    {
+        Color original = GUI.backgroundColor;
+        GUI.backgroundColor = currentTab == tab
+            ? new Color(0.42f, 0.74f, 0.98f)
+            : new Color(0.68f, 0.68f, 0.68f);
+        if (GUI.Button(area, label))
+            currentTab = tab;
+        GUI.backgroundColor = original;
+    }
+
     private void DrawInventory()
     {
         const float margin = 14f;
         float panelWidth = Mathf.Min(402f, Screen.width - margin * 2f);
         float panelHeight = Mathf.Min(720f, Screen.height - margin * 2f);
-        if (panelWidth < 190f || panelHeight < 300f) return;
+        if (panelWidth < 190f || panelHeight < 440f) return;
 
         Rect panel = new Rect(Screen.width - margin - panelWidth,
             margin, panelWidth, panelHeight);
@@ -196,9 +214,12 @@ public class LibraryInventoryUI : MonoBehaviour
         float gridX = panel.x + (panel.width - gridWidth) * 0.5f;
         float gridY = panel.yMax - gridHeight - 17f;
         float bagTitleY = gridY - 51f;
+        float tabY = bagTitleY - 43f;
 
+        // The new tabs occupy the top of the bag section instead of
+        // obscuring the existing (large) character preview.
         Rect avatarFrame = new Rect(panel.x + 12f, panel.y + 32f,
-            panel.width - 24f, bagTitleY - (panel.y + 32f) - 8f);
+            panel.width - 24f, Mathf.Max(52f, tabY - (panel.y + 32f) - 8f));
         GUI.Box(avatarFrame, "MY CHARACTER");
 
         if (preview == null) preview = GetComponent<LibraryAvatarPreview>();
@@ -210,16 +231,32 @@ public class LibraryInventoryUI : MonoBehaviour
         else
             GUI.Label(portrait, "캐릭터 미리보기 대기 중", itemStyle);
 
+        // IMGUI tabs: each category uses its own 3 x 4 grid.
+        // No Canvas, prefabs or shared scene modifications needed.
+        const float tabGap = 6f;
+        float tabWidth = (panel.width - 24f - tabGap * 2f) / 3f;
+        float tabX = panel.x + 12f;
+        DrawTabButton(new Rect(tabX, tabY, tabWidth, 31f),
+            InventoryTab.Effect, "이펙트");
+        DrawTabButton(new Rect(tabX + tabWidth + tabGap, tabY, tabWidth, 31f),
+            InventoryTab.Fashion1, "치장1");
+        DrawTabButton(new Rect(tabX + (tabWidth + tabGap) * 2f, tabY, tabWidth, 31f),
+            InventoryTab.Fashion2, "치장2");
+
         CosmeticEquipmentState state = CosmeticEquipmentState.Instance;
-        int owned = state != null ? state.OwnedCount : 0;
-        bool isPreview = state != null && state.IsEditorPreview;
+        bool effects = currentTab == InventoryTab.Effect;
+        int owned = effects && state != null ? state.OwnedCount : 0;
+        bool isPreview = effects && state != null && state.IsEditorPreview;
         GUI.Label(new Rect(panel.x + 15f, bagTitleY,
             panel.width - 30f, 22f),
-            "COSMETICS   " + owned + " / " + SlotCount +
+            (effects ? "EFFECTS   " : currentTab == InventoryTab.Fashion1
+                ? "FASHION 1   " : "FASHION 2   ") + owned + " / " + SlotCount +
             (isPreview ? "   [EDITOR PREVIEW]" : ""));
         GUI.Label(new Rect(panel.x + 15f, bagTitleY + 21f,
             panel.width - 30f, 20f),
-            state != null ? state.Feedback : "아이템 우클릭: 장착 / 장착 해제",
+            effects
+                ? (state != null ? state.Feedback : "아이템 우클릭: 장착 / 장착 해제")
+                : "상점 구매 아이템은 추후 치장1/치장2에 연결됩니다.",
             hintStyle);
 
         Event e = Event.current;
@@ -231,7 +268,10 @@ public class LibraryInventoryUI : MonoBehaviour
                 gridY + row * (slot + gap), slot, slot);
 
             int rewardLevel = CosmeticEquipmentState.FirstRewardLevel + i;
-            bool hasItem = state != null && state.OwnsReward(rewardLevel);
+            // Fashion 1/2 currently display empty slots. The future shop
+            // inventory will distribute 12 items per fashion page.
+            // Existing reward ownership/equipment state remains untouched.
+            bool hasItem = effects && state != null && state.OwnsReward(rewardLevel);
             bool equipped = hasItem && state.Equipped(rewardLevel);
 
             Color oldBackground = GUI.backgroundColor;
