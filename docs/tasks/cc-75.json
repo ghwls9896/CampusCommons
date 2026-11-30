@@ -1,0 +1,31 @@
+{
+  "id": "cc-75",
+  "title": "STYLE SHOP 상품·아이콘·인벤토리 7탭 통합 및 가격 정책 공유",
+  "owner": "GongBeak",
+  "branch": "feat/cc-75-style-shop",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/75",
+  "scope": [
+    "Assets/TeamShop/",
+    "Assets/TeamShop.meta",
+    "Assets/Resources/TeamShop/",
+    "Assets/Resources/TeamShop.meta",
+    "Assets/TeamInventory/LibraryInventoryUI.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#32",
+    "#33",
+    "#59"
+  ],
+  "validation": [
+    "Unity 6000.4.5f1 Console C# compile errors 0",
+    "SHOP NPC F interaction and free test grant",
+    "7-tab inventory and starter top/bottom/shoes exclusive equip",
+    "shop effect four items icons and visuals",
+    "individual Sunbox clothing icon mapping and no duplicate starter products",
+    "existing per-account test-grant PlayerPrefs unchanged",
+    "no Shop asset originals or confidential files included",
+    "python Tools/team/check.py --base origin/feat/cc-32-level-progression",
+    "coin deduction and DB purchase not implemented"
+  ]
+}
