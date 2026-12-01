@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CampusCommons.Account;
 using CampusCommons.GrandLibrary;
+using CampusCommons.Multiplayer;
 using CampusCommons.Webcam;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -31,7 +32,12 @@ public static class LobbyAccountMenuVerification
             if (typeof(T) == typeof(AuthResponse))
                 result = new AuthResponse
                 {
-                    user = new AuthUser { id = FixtureUser, email_confirmed_at = "fixture" },
+                    user = new AuthUser {
+                        id = FixtureUser, email_confirmed_at = "fixture",
+                        user_metadata = new AvatarUserMetadata {
+                            campus_avatar_v1 = new LobbyAppearance { items = new string[5], colors = new int[5] }
+                        }
+                    },
                     access_token = "fixture", refresh_token = "fixture", expires_in = 3600
                 };
             else if (typeof(T) == typeof(AccountProfile))
@@ -169,7 +175,7 @@ public static class LobbyAccountMenuVerification
         study.SendMessage("OnApplicationFocus", false);
 
         var seat = UnityEngine.Object.FindObjectsByType<Seat>().First(item =>
-            !item.occupant && Mathf.Abs(item.transform.position.x) < 30);
+            !item.occupant && item.GetComponentInParent<StudySeatGroup>());
         var body = player.GetComponent<CharacterController>();
         body.enabled = false;
         player.transform.position = seat.transform.position - Vector3.up * .6f;

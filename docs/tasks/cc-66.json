@@ -6,6 +6,7 @@
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/66",
   "scope": [
     "Assets/Webcam/",
+    "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
     "Tools/webcam/",
     "Tools/distribution/prepare_runtime.py",
     "Tools/distribution/smoke_runtime.py",
