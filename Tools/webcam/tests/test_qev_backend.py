@@ -31,6 +31,17 @@ class QEVContractTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 backend.validate_answer({**answer, **change})
 
+    def test_handset_check_refines_an_ambiguous_pose_without_changing_score_total(self):
+        from unittest.mock import Mock
+        backend = self.backend().QEVBackend.__new__(self.backend().QEVBackend)
+        backend.classify_with = Mock(side_effect=[
+            dict(state='other', seconds=.5, probabilities=dict(paper=.1, screen=.1, phone=.2, other=.5, drowsy=.05, away=.05)),
+            dict(seconds=.4, probabilities=dict(handset=.9, unused=.1))])
+        result = backend.classify_pose(b'fixture')
+        self.assertEqual(result['state'], 'phone')
+        self.assertAlmostEqual(sum(result['probabilities'].values()), 1)
+        self.assertAlmostEqual(result['probabilities']['phone'], .9)
+
     def test_drowsy_result_is_accepted_without_a_sixth_unknown_category(self):
         result = self.backend().validate_answer({'choice': 'other', 'abstained': True, 'probabilities': {
             'studying': .19, 'phone': .19, 'other': .24, 'away': .19, 'drowsy': .19}})

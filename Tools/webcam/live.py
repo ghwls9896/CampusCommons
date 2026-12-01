@@ -1,5 +1,6 @@
 """Manual webcam test UI: browser -> loopback -> local VLM. No frame storage."""
 import argparse
+from contextlib import nullcontext
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -7,7 +8,6 @@ import os
 from pathlib import Path
 import secrets
 import threading
-from dataclasses import asdict
 
 from qev_backend import QEVBackend
 from desktop_capture import desktop_provider
@@ -16,7 +16,7 @@ from screen_study import ScreenStudy, combine
 ROOT = Path(__file__).resolve().parent
 
 
-def configure(server, backend, model_label, *, unity=False, desktop=None):
+def configure(server, backend, model_label, *, unity=False, desktop=None, auto_screen=False):
     server.backend = backend
     server.origin = f'http://127.0.0.1:{server.server_port}'
     server.token = os.environ.get('QEV_SESSION_TOKEN') or secrets.token_urlsafe(32)
@@ -26,15 +26,11 @@ def configure(server, backend, model_label, *, unity=False, desktop=None):
     server.unity = unity
 
     def classify_screen(image):
-        # Skip optional screen inference if a webcam request already has the model.
-        if not server.model_lock.acquire(blocking=False):
-            return 'unknown'
-        try:
-            return backend.classify_screen(image)
-        finally:
-            server.model_lock.release()
+        return backend.classify_screen(image, model_lock=server.model_lock)
 
     server.screen = ScreenStudy(desktop, classify_screen) if desktop else None
+    if server.screen and auto_screen and desktop.permitted():
+        server.screen.enable()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,8 +77,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/config':
             return self.send(200, {'interval_ms': 1000, 'mode': getattr(self.server.backend, 'mode', 'fast'),
                                    'device': self.server.backend.device,
-                                   'combined_study': self.server.unity,
-                                   'window_capture': self.server.screen is not None,
+                                   'study_protocol': 4 if self.server.unity else 0,
+                                   'screen_capture': self.server.screen is not None,
+                                   'screen_enabled': bool(self.server.screen and self.server.screen.enabled),
                                    'model': self.server.model_label})
         if self.path == '/favicon.ico':
             return self.send(204, b'')
@@ -92,8 +89,8 @@ class Handler(BaseHTTPRequestHandler):
         if (not self.allowed_host() or self.headers.get('Origin') != self.server.origin or
                 not secrets.compare_digest(self.headers.get('X-Session-Token', ''), self.server.token)):
             return self.fail(403, '이 테스트 화면에서 시작해 주세요.')
-        if self.server.unity and self.path.startswith('/api/study/'):
-            return self.window_command()
+        if self.server.unity and self.path == '/api/study/permission':
+            return self.screen_permission()
         expected = '/api/study-frame' if self.server.unity else '/api/infer'
         if self.path != expected:
             return self.fail(404, '찾을 수 없습니다.')
@@ -135,36 +132,16 @@ class Handler(BaseHTTPRequestHandler):
             self.server.busy.release()
         self.send(200, result)
 
-    def window_command(self):
+    def screen_permission(self):
         screen = self.server.screen
         if screen is None:
-            return self.fail(404, '이 기기에서 공부 창 확인을 준비해 주세요.')
-        command = self.path.removeprefix('/api/study/')
+            return self.fail(404, '이 기기에서 화면 분석을 사용할 수 없습니다.')
         try:
-            if command == 'windows':
-                permitted = screen.desktop.permitted()
-                windows = [asdict(window) for window in screen.windows()] if permitted else []
-                return self.send(200, {'ok': True, 'permitted': permitted, 'windows': windows})
-            if command == 'permission':
-                return self.send(200, {'ok': True, 'permitted': screen.desktop.request_permission()})
-            if command == 'clear':
-                screen.clear()
-                return self.send(200, {'ok': True})
-            if command == 'select':
-                length = int(self.headers.get('Content-Length', '0'))
-                if not 0 < length <= 512:
-                    return self.fail(400, '창 선택 정보가 올바르지 않습니다.')
-                self.connection.settimeout(2)
-                data = json.loads(self.rfile.read(length))
-                if (not isinstance(data, dict) or not isinstance(data.get('id'), str) or
-                        not data['id'].isdigit() or type(data.get('pid')) is not int):
-                    return self.fail(400, '창 선택 정보가 올바르지 않습니다.')
-                if not screen.desktop.permitted() or not screen.select(data['id'], data['pid']):
-                    return self.fail(409, '창이 닫혔거나 선택할 수 없습니다. 목록을 새로 고쳐 주세요.')
-                return self.send(200, {'ok': True})
+            if screen.desktop.request_permission():
+                screen.enable()
+            return self.send(200, {'ok': True, 'enabled': screen.enabled})
         except (OSError, ValueError):
-            return self.fail(400, '공부 창 정보를 확인하지 못했습니다.')
-        self.fail(404, '찾을 수 없습니다.')
+            return self.fail(400, '화면 기록 권한을 확인하지 못했습니다.')
 
 
 def start_parent_watchdog():
@@ -198,6 +175,7 @@ def main():
     parser.add_argument('--port', type=int, default=8770)
     parser.add_argument('--mode', choices=('fast',), default='fast')
     parser.add_argument('--unity-study', action='store_true')
+    parser.add_argument('--auto-screen', action='store_true')
     args = parser.parse_args()
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
@@ -209,16 +187,15 @@ def main():
     mode_label = '속도 모드' if args.mode == 'fast' else '정확도 우선'
     desktop = desktop_provider() if args.unity_study else None
     configure(server, backend, f'{backend.model_label} · {mode_label} · 1초 간격',
-              unity=args.unity_study, desktop=desktop)
+              unity=args.unity_study, desktop=desktop, auto_screen=args.auto_screen)
     print(f'Model ready: {backend.mode} / {backend.device}', flush=True)
     print(f'Webcam test: {server.origin} (camera starts only after your click)', flush=True)
     try:
-        server.serve_forever()
+        with server.screen or nullcontext():
+            server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if server.screen:
-            server.screen.clear()
         server.server_close()
 
 

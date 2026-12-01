@@ -44,8 +44,8 @@ namespace CampusCommons.Webcam.Editor
             {
                 var manifest = JsonUtility.FromJson<RuntimePackageManifest>(File.ReadAllText(Path.Combine(Package, "manifest.json")));
                 RuntimePackageInstaller.Validate(manifest, platform);
-                if (manifest.studyProtocol != 1)
-                    throw new InvalidDataException("Combined study runtime package required.");
+                if (manifest.studyProtocol != RuntimePackageManifest.CurrentStudyProtocol)
+                    throw new InvalidDataException("Automatic screen study runtime package required.");
                 if (platform == "macos-arm64" && manifest.minimumOS != "15.0") throw new InvalidDataException("macOS runtime minimum must be 15.0.");
                 string archive = Path.Combine(Package, manifest.archive);
                 if (new FileInfo(archive).Length != manifest.archiveBytes || RuntimePackageInstaller.HashFile(archive, CancellationToken.None) != manifest.sha256)
@@ -76,7 +76,7 @@ namespace CampusCommons.Webcam.Editor
             try
             {
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
-                PlayerSettings.iOS.cameraUsageDescription = "좌석에 앉으면 미리보기를 켜고, 시작을 누르면 이 기기에서만 공부 상태를 판별합니다. 영상은 저장하거나 외부로 전송하지 않습니다.";
+                PlayerSettings.iOS.cameraUsageDescription = "공부 좌석에서 시작을 누르면 웹캠을 켜고 이 기기에서 공부 상태를 판별합니다. 영상은 저장하지 않습니다.";
                 if (target == BuildTarget.StandaloneOSX) MacMinimum("15.0");
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
                     scenes = new[] { "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity" },

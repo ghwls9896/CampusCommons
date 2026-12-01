@@ -16,32 +16,45 @@ struct StudyWindow: Codable, Equatable {
     let app: String
     let name: String
     let title: String
+    let frame: CGRect
+    let display: CGDirectDisplayID
 }
 
-func windows() -> [StudyWindow] {
-    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-    guard let items = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
-    return items.compactMap { item in
-        guard item[kCGWindowLayer as String] as? Int == 0,
-              let id = item[kCGWindowNumber as String] as? UInt32,
-              let pid = item[kCGWindowOwnerPID as String] as? Int32,
-              let bounds = item[kCGWindowBounds as String] as? [String: CGFloat],
-              (bounds["Width"] ?? 0) >= 100, (bounds["Height"] ?? 0) >= 80,
-              let app = NSRunningApplication(processIdentifier: pid),
-              app.activationPolicy == .regular, let identifier = app.bundleIdentifier else { return nil }
-        return StudyWindow(id: String(id), pid: pid, app: identifier,
-                           name: app.localizedName ?? identifier,
-                           title: String((item[kCGWindowName as String] as? String ?? "").prefix(300)))
+func monitor(containing frame: CGRect) -> CGDirectDisplayID? {
+    var count: UInt32 = 0
+    guard CGGetDisplaysWithRect(frame, 0, nil, &count) == .success, count > 0 else { return nil }
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    guard CGGetDisplaysWithRect(frame, count, &ids, &count) == .success else { return nil }
+    func area(_ id: CGDirectDisplayID) -> CGFloat {
+        let rect = CGDisplayBounds(id).intersection(frame)
+        return rect.width * rect.height
     }
+    return ids.prefix(Int(count)).max { area($0) < area($1) }
 }
 
 func activeWindow() -> StudyWindow? {
-    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-    return windows().first { $0.pid == pid }
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          let app = NSRunningApplication(processIdentifier: pid),
+          app.activationPolicy == .regular, let identifier = app.bundleIdentifier else { return nil }
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let items = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for item in items {
+        guard item[kCGWindowOwnerPID as String] as? Int32 == pid, item[kCGWindowLayer as String] as? Int == 0,
+              let id = item[kCGWindowNumber as String] as? UInt32,
+              let bounds = item[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              frame.width >= 100, frame.height >= 80, let display = monitor(containing: frame) else { continue }
+        return StudyWindow(id: String(id), pid: pid, app: identifier,
+                           name: app.localizedName ?? identifier,
+                           title: String((item[kCGWindowName as String] as? String ?? "").prefix(300)),
+                           frame: frame, display: display)
+    }
+    return nil
 }
 
-func dictionary(_ window: StudyWindow) throws -> Any {
-    try JSONSerialization.jsonObject(with: JSONEncoder().encode(window))
+func dictionary(_ window: StudyWindow) -> [String: Any] {
+    ["id": window.id, "pid": window.pid, "app": window.app, "name": window.name, "title": window.title,
+     "display": String(window.display)]
 }
 
 func output(_ value: [String: Any]) throws {
@@ -49,22 +62,26 @@ func output(_ value: [String: Any]) throws {
     FileHandle.standardOutput.write(data)
 }
 
-func capture(_ selected: StudyWindow) async throws {
+func capture(_ foreground: StudyWindow) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    guard let window = content.windows.first(where: {
-        String($0.windowID) == selected.id && $0.owningApplication?.processID == selected.pid
-    }), activeWindow() == selected else {
+    guard let display = content.displays.first(where: { $0.displayID == foreground.display }),
+          activeWindow() == foreground else {
         try output([:])
         return
     }
-    let filter = SCContentFilter(desktopIndependentWindow: window)
+    let statusPid = ProcessInfo.processInfo.environment["CAMPUS_STATUS_PID"].flatMap(Int32.init)
+    let excluded = content.windows.filter {
+        statusPid != nil && $0.owningApplication?.processID == statusPid
+    }
+    let filter = SCContentFilter(display: display, excludingWindows: excluded)
     let config = SCStreamConfiguration()
-    let scale = min(1, 1280 / max(window.frame.width, window.frame.height))
-    config.width = max(1, Int(window.frame.width * scale))
-    config.height = max(1, Int(window.frame.height * scale))
+    let displayFrame = display.frame
+    let scale = min(1, 1280 / max(displayFrame.width, displayFrame.height))
+    config.width = max(1, Int(displayFrame.width * scale))
+    config.height = max(1, Int(displayFrame.height * scale))
     config.showsCursor = false
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    guard activeWindow() == selected else {
+    guard activeWindow() == foreground else {
         try output([:])
         return
     }
@@ -85,14 +102,13 @@ do {
         try output(["permitted": CGPreflightScreenCaptureAccess()])
     case "request":
         try output(["permitted": CGRequestScreenCaptureAccess()])
-    case "list":
-        try output(["windows": try CGPreflightScreenCaptureAccess() ? windows().prefix(50).map(dictionary) : []])
     case "active":
         let foreground = CGPreflightScreenCaptureAccess() ? activeWindow() : nil
-        try output(["window": try foreground.map(dictionary) ?? NSNull()])
+        try output(["window": foreground.map { dictionary($0) as Any } ?? NSNull()])
     case "capture":
-        guard arguments.count == 4, CGPreflightScreenCaptureAccess(),
-              let window = activeWindow(), window.id == arguments[2], String(window.pid) == arguments[3] else {
+        guard arguments.count == 5, CGPreflightScreenCaptureAccess(),
+              let window = activeWindow(), window.id == arguments[2], String(window.pid) == arguments[3],
+              String(window.display) == arguments[4] else {
             try output([:])
             break
         }

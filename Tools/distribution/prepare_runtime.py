@@ -74,7 +74,7 @@ def archive_payload(root, output, target):
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as archive:
         for p in files: archive.write(p,p.relative_to(root).as_posix())
     final=output/'payload.zip';os.replace(temp,final)
-    manifest={'schema':1,'studyProtocol':1,'platform':target,'archive':'payload.zip','sha256':sha256(final),
+    manifest={'schema':1,'studyProtocol':4,'platform':target,'archive':'payload.zip','sha256':sha256(final),
               'archiveBytes':final.stat().st_size,'unpackedBytes':sum(p.stat().st_size for p in files),
               'python':python_relative(target),'executablePaths':executable,
               'minimumOS':'.'.join(map(str,MACOS_MINIMUM)) if target=='macos-arm64' else '10.0'}

@@ -7,21 +7,22 @@ import sys
 import venv
 
 APP_FILES = ('live.py', 'qev_backend.py', 'desktop_capture.py', 'screen_study.py',
-             'index.html', 'app.js', 'style.css')
+             'study_status.py', 'index.html', 'app.js', 'style.css')
 
 
 def install_app(destination):
     source = Path(__file__).resolve().parent
     destination.mkdir(parents=True, exist_ok=True)
     if sys.platform == 'darwin':
-        helper = destination / 'study-window'
-        temporary = helper.with_suffix('.building')
-        try:
-            subprocess.run(['xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macosx15.0',
-                            str(source / 'study_window.swift'), '-o', str(temporary)], check=True)
-            temporary.replace(helper)
-        finally:
-            temporary.unlink(missing_ok=True)
+        for name in ('study-window', 'study-status'):
+            helper = destination / name
+            temporary = helper.with_suffix('.building')
+            try:
+                subprocess.run(['xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macosx15.0',
+                                str(source / (name.replace('-', '_') + '.swift')), '-o', str(temporary)], check=True)
+                temporary.replace(helper)
+            finally:
+                temporary.unlink(missing_ok=True)
     for name in APP_FILES:
         shutil.copy2(source / name, destination / name)
 

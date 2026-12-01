@@ -10,7 +10,12 @@ from PIL import Image
 from desktop_capture import desktop_provider
 from qev_backend import QEVBackend
 from screen_study import combine
+import study_status
 assert desktop_provider() is not None, 'Window capture component is missing'
+assert study_status.run
+if sys.platform == 'darwin':
+    from os import access, X_OK
+    assert access(root/'app/study-status', X_OK), 'Desktop study status component is missing'
 model=QEVBackend.load(root/'model',root/'hf-cache/hub')
 image=Image.new('RGB',(224,224),'white');buf=BytesIO();image.save(buf,format='JPEG')
 result=model.classify(buf.getvalue())

@@ -1,4 +1,4 @@
-"""Read the active desktop window and capture only a selected window."""
+"""Capture the single display containing the foreground window."""
 from base64 import b64decode
 from io import BytesIO
 import json
@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from threading import Event
 
 from screen_study import Window
 
@@ -18,8 +17,7 @@ def desktop_provider():
         return MacDesktop()
     if sys.platform == 'win32':
         try:
-            from windows_capture import WindowsCapture
-            return WindowsDesktop(WindowsCapture)
+            return WindowsDesktop()
         except (ImportError, OSError):
             return None
     return None
@@ -41,34 +39,40 @@ class MacDesktop:
     def request_permission(self):
         return self.call('request', timeout=15).get('permitted', False)
 
-    def windows(self):
-        return [Window(**item) for item in self.call('list').get('windows', [])]
-
     def active(self):
         item = self.call('active').get('window')
         return Window(**item) if item else None
 
     def capture(self, window):
-        payload = self.call('capture', window.id, str(window.pid), timeout=5)
+        payload = self.call('capture', window.id, str(window.pid), window.display, timeout=5)
         return b64decode(payload.get('image', ''), validate=True), payload.get('words', '')
 
 
 class WindowsDesktop:
-    def __init__(self, capture_type):
+    def __init__(self):
         import ctypes
         from ctypes import wintypes
 
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
+                        ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
+
         self.ctypes = ctypes
         self.types = wintypes
+        self.monitor_info = MonitorInfo
         self.user = ctypes.WinDLL('user32', use_last_error=True)
+        from mss import MSS
+        self.grabber = MSS
+        # The dedicated worker needs desktop pixel coordinates at every monitor scale.
+        ctypes.WinDLL('shcore').SetProcessDpiAwareness(2)
         self.user.GetForegroundWindow.restype = wintypes.HWND
         self.user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         self.user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         self.user.IsWindowVisible.argtypes = [wintypes.HWND]
         self.user.IsIconic.argtypes = [wintypes.HWND]
-        self.enumerator = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        self.user.EnumWindows.argtypes = [self.enumerator, wintypes.LPARAM]
-        self.capture_type = capture_type
+        self.user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self.user.MonitorFromWindow.restype = wintypes.HANDLE
+        self.user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
 
     def permitted(self):
         return True
@@ -90,53 +94,35 @@ class WindowsDesktop:
             app = psutil.Process(pid.value).name()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             return None
-        return Window(str(hwnd), pid.value, app, app.removesuffix('.exe'), title.value)
+        monitor, bounds = self.monitor_bounds(hwnd)
+        if not bounds:
+            return None
+        return Window(str(hwnd), pid.value, app, app.removesuffix('.exe'), title.value, str((monitor, bounds)))
 
     def active(self):
         return self.window(self.user.GetForegroundWindow())
 
-    def windows(self):
-        results = []
-
-        @self.enumerator
-        def append(hwnd, _):
-            window = self.window(hwnd)
-            if window:
-                results.append(window)
-            return len(results) < 50
-
-        self.user.EnumWindows(append, 0)
-        return results
+    def monitor_bounds(self, hwnd):
+        monitor = self.user.MonitorFromWindow(hwnd, 0)
+        info = self.monitor_info(self.ctypes.sizeof(self.monitor_info))
+        if not monitor or not self.user.GetMonitorInfoW(monitor, self.ctypes.byref(info)):
+            return None, None
+        area = info.monitor
+        return monitor, (area.left, area.top, area.right, area.bottom)
 
     def capture(self, window):
         from PIL import Image
 
         if self.active() != window:
             return b'', ''
-        capture = self.capture_type(window_hwnd=int(window.id), cursor_capture=False)
-        done = Event()
-        frames = []
-
-        @capture.event
-        def on_frame_arrived(frame, control):
-            try:
-                pixels = frame.frame_buffer
-                # Copy only the pixels needed for the local screen classifier.
-                step = max(1, (max(frame.width, frame.height) + 1023) // 1024)
-                with Image.fromarray(pixels[::step, ::step, :3][:, :, ::-1]) as image:
-                    with BytesIO() as stream:
-                        image.save(stream, format='JPEG', quality=85)
-                        frames.append(stream.getvalue())
-            finally:
-                control.stop()
-                done.set()
-
-        @capture.event
-        def on_closed():
-            done.set()
-
-        control = capture.start_free_threaded()
-        if not done.wait(2):
-            control.stop()
-        control.wait()
-        return (frames[0], '') if frames else (b'', '')
+        monitor, bounds = self.monitor_bounds(int(window.id))
+        if str((monitor, bounds)) != window.display:
+            return b'', ''
+        with self.grabber() as grabber:
+            shot = grabber.grab(bounds)
+        if self.active() != window:
+            return b'', ''
+        with Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX') as image, BytesIO() as stream:
+            image.thumbnail((1280, 1280))
+            image.save(stream, format='JPEG', quality=85)
+            return stream.getvalue(), ''

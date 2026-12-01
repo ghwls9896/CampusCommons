@@ -5,6 +5,7 @@ ff55034b2f488e03fab774dc380b08d67a93071b, using its prompt, trained readout,
 condition head and calibration. See QEV-NOTICE.txt. No generated text is used.
 """
 from io import BytesIO
+from contextlib import nullcontext
 import gc
 import math
 from pathlib import Path
@@ -27,11 +28,44 @@ CAMERA_CRITERIA = {
     'screen': 'A person is looking at or operating a desktop or laptop computer. Consider screen use even when the screen is not visible. The content and purpose of the screen are unknown.',
     **{name: CRITERIA[name] for name in ('phone', 'other', 'away', 'drowsy')},
 }
-SCREEN_CRITERIA = {
-    'study': 'Visible course material, a lecture with clear educational content, a textbook, class notes, or an active assignment or programming task. Use the visible page content as evidence.',
-    'other': 'A game, recreational video, social media scrolling, personal chat or unrelated entertainment. A video site can also show lectures; judge its actual content.',
-    'unknown': 'No clear evidence of studying or entertainment, a blank or loading window, or unreadable or ambiguous content.',
+HANDSET_CRITERIA = {
+    'handset': 'The person is holding or touching a small smartphone, reading its display, tapping, texting or calling.',
+    'unused': 'Hands are empty, holding a book, paper or another object, or resting. A phone left on the desk is unused.',
 }
+POSTURE_CRITERIA = {
+    'rest': 'The head is resting on the desk, pillow or folded arms, or the eyes are closed with a slumped posture.',
+    'reading': 'The person is awake and looking at a physical book, reading notes or writing on paper, even if leaning or reclining.',
+    'awake': 'The person is awake doing something else. They may be using a computer or simply looking down.',
+}
+SCREEN_CRITERIA = {
+    'study': 'Most of the display shows actual learning material: a lecture teaching a topic, a paper, an exercise, notes or active coursework. Look for teaching or work in the content itself.',
+    'other': 'Most of the display shows a game, entertainment video, personal chat, social feed or other clearly unrelated activity. A small study window in the background is insufficient.',
+    'unknown': 'Study and unrelated activities occupy comparable visible areas, no purpose is clear, or content is blank, obscured, loading or unreadable. A site name or document title alone is insufficient.',
+}
+
+
+def split_regions(image):
+    """Find a continuous divider near the middle without relying on window titles."""
+    import numpy as np
+    from PIL import Image
+
+    with image.resize((160, 100), Image.Resampling.BILINEAR) as thumbnail:
+        colors = np.asarray(thumbnail.convert('RGB'), dtype=np.int16)
+    best_strength, best = .72, ()
+    for vertical, pixels in ((True, colors), (False, colors.transpose(1, 0, 2))):
+        length = pixels.shape[1]
+        # Require a colour boundary along most of the height (or width). Ignore
+        # small sidebars, document margins and isolated lines of text.
+        for cut in range(round(.36 * length), round(.64 * length) + 1):
+            delta = np.abs(pixels[:, cut-2] - pixels[:, cut+2]).max(axis=1)
+            strength = np.mean(delta >= 35)
+            if strength > best_strength:
+                best_strength = strength
+                w, h = image.size
+                edge = round(cut / length * (w if vertical else h))
+                best = ((0, 0, edge, h), (edge, 0, w, h)) if vertical else (
+                    (0, 0, w, edge), (0, edge, w, h))
+    return best
 
 
 def build_request(criteria=CRITERIA, view='A camera view. A person may be present or absent.'):
@@ -145,11 +179,60 @@ class QEVBackend:
         return self.classify_with(data, CRITERIA, 'A camera view. A person may be present or absent.')
 
     def classify_pose(self, data):
-        return self.classify_with(data, CAMERA_CRITERIA, 'A camera view of the user at a study desk.')
+        result = self.classify_with(data, CAMERA_CRITERIA, 'A camera view of the user at a study desk.')
+        if not result.get('observed', True):
+            return result
+        scores = result['probabilities']
+        state = result['state']
+        if state != 'away' and state != 'phone' and .12 <= scores['phone'] < .60:
+            handset = self.classify_with(data, HANDSET_CRITERIA,
+                'Inspect what the foreground person is holding and using in this camera image.')
+            result['seconds'] += handset['seconds']
+            if handset['probabilities']['handset'] >= .80:
+                return self.refine_pose(result, 'phone', handset['probabilities']['handset'])
+        if state == 'drowsy' or (state in ('paper', 'screen') and scores['drowsy'] >= .15 and scores[state] < .55):
+            posture = self.classify_with(data, POSTURE_CRITERIA,
+                'Inspect the eyes, head support, hands and material directly under the head.')
+            result['seconds'] += posture['seconds']
+            evidence = posture['probabilities']
+            if evidence['reading'] >= .65:
+                return self.refine_pose(result, 'paper', evidence['reading'])
+            if evidence['rest'] >= .75:
+                return self.refine_pose(result, 'drowsy', evidence['rest'])
+            if evidence['awake'] >= .75:
+                return self.refine_pose(result, 'drowsy', min(scores['drowsy'], 1 - evidence['awake']))
+        return result
 
-    def classify_screen(self, data):
-        response = self.classify_with(data, SCREEN_CRITERIA, 'A screenshot of a single application window.')
-        return response['state'] if response['confidence'] >= .65 else 'unknown'
+    @staticmethod
+    def refine_pose(result, target, probability):
+        scores = result['probabilities']
+        rest = sum(value for key, value in scores.items() if key != target)
+        if rest == 0:
+            return result
+        updated = {key: probability if key == target else value / rest * (1 - probability)
+                   for key, value in scores.items()}
+        winner = max(updated, key=updated.get)
+        return {**result, 'state': winner, 'confidence': updated[winner], 'probabilities': updated}
+
+    def classify_screen(self, data, model_lock=None):
+        from PIL import Image
+
+        def classify(view, description):
+            with model_lock if model_lock is not None else nullcontext():
+                response = self.classify_with(view, SCREEN_CRITERIA, description)
+            return response['state'] if response.get('confidence', 0) >= .65 else 'unknown'
+
+        result = classify(data, 'One entire monitor, possibly showing several windows. '
+                                'Judge the dominant visible activity across the whole image.')
+        if result == 'unknown':
+            return result
+        with Image.open(BytesIO(data)) as image:
+            for region in split_regions(image):
+                with image.crop(region) as pane, BytesIO() as buffer:
+                    pane.save(buffer, format='JPEG', quality=85)
+                    if classify(buffer.getvalue(), 'One large pane of a split display.') != result:
+                        return 'unknown'
+        return result
 
     def classify_with(self, data, criteria, view):
         from PIL import Image, ImageStat
@@ -159,9 +242,12 @@ class QEVBackend:
         with Image.open(BytesIO(data)) as source:
             if source.format != 'JPEG' or source.width * source.height > 1638400:
                 raise ValueError('Expected a JPEG within the accurate-mode pixel budget.')
-            if criteria is CAMERA_CRITERIA:
+            if criteria is CAMERA_CRITERIA or criteria is SCREEN_CRITERIA:
                 with source.convert('L') as luminance, luminance.resize((32, 32)) as sample:
-                    if ImageStat.Stat(sample).stddev[0] < 2.5:
+                    histogram = sample.histogram()
+                    clipped_camera = criteria is CAMERA_CRITERIA and max(
+                        sum(histogram[:13]), sum(histogram[245:])) >= .96 * sample.width * sample.height
+                    if clipped_camera or ImageStat.Stat(sample).stddev[0] < 2.5:
                         return {'ok': True, 'observed': False, 'mode': self.mode, 'device': self.device}
             from qev import DecisionRequest
             with source.convert('RGB') as image:
