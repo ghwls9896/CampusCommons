@@ -76,7 +76,7 @@ namespace CampusCommons.Webcam.Editor
             try
             {
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
-                PlayerSettings.iOS.cameraUsageDescription = "공부 좌석에서 시작을 누르면 웹캠을 켜고 이 기기에서 공부 상태를 판별합니다. 영상은 저장하지 않습니다.";
+                PlayerSettings.iOS.cameraUsageDescription = "공부 좌석에 앉으면 웹캠 미리보기를 켭니다. 시작을 누르면 이 기기에서 공부 상태를 판별합니다. 영상은 저장하지 않습니다.";
                 if (target == BuildTarget.StandaloneOSX) MacMinimum("15.0");
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
                     scenes = new[] { "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity" },

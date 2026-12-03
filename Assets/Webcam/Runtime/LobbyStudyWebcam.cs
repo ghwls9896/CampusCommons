@@ -21,14 +21,14 @@ namespace CampusCommons.Webcam
         UnityWebRequest screenPermissionRequest;
         bool screenSupported, screenEnabled;
         string screenPermissionNotice;
-        bool openingPreview; bool focused=true; string message="", failure; float scanAt;
+        bool openingPreview, startWhenReady; bool focused=true; string message="", failure; float scanAt;
         GUIStyle timerText, noticeText, button;
         public bool IsAvailable {get;private set;}
         public bool IsRunning=>session.Running;
         public bool PreviewReady=>cameraTexture && cameraTexture.isPlaying && cameraTexture.width>16;
         public string Status=>failure ?? (message.Length>0?message:session.Label);
         internal bool ShowsSeatHud => IsAvailable && !AccountGate.LobbyOverlayOwnsInput;
-        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !openingPreview && StudyRuntimeBootstrap.Ready;
+        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !startWhenReady && StudyRuntimeBootstrap.Ready;
 
         internal string StatusFor(Player character) =>
             IsAvailable && IsRunning && character && character == player ? Status : null;
@@ -61,6 +61,8 @@ namespace CampusCommons.Webcam
                 StopStudy();activeSeat=seated;
             }
             IsAvailable=seated;
+            if (IsAvailable && focused && !cameraTexture && !openingPreview && failure == null)
+                OpenPreview();
             if(IsAvailable && focused && !AccountGate.LobbyOverlayOwnsInput && Input.GetKeyDown(KeyCode.F8))ToggleStudy();
             desktopStatus?.Show(Status);
         }
@@ -72,13 +74,20 @@ namespace CampusCommons.Webcam
         void StartFromSeat()
         {
             if (!CanStartFromSeat) return;
-            if (PreviewReady) StartStudy();
-            else
+            if (openingPreview || !PreviewReady)
             {
-                openingPreview = true;
-                failure = null;
-                StartCoroutine(PreparePreview());
+                startWhenReady = true;
+                if (!openingPreview) OpenPreview();
+                return;
             }
+            StartStudy();
+        }
+
+        void OpenPreview()
+        {
+            openingPreview = true;
+            failure = null;
+            StartCoroutine(PreparePreview());
         }
         public void StartStudy() => BeginStudy(focused);
 
@@ -120,7 +129,7 @@ namespace CampusCommons.Webcam
             }
             screenSupported = screenEnabled = false;
             screenPermissionNotice = null;
-            openingPreview = false;
+            openingPreview = startWhenReady = false;
             if(request!=null){request.Abort();request.Dispose();request=null;}
             if(cameraTexture){cameraTexture.Stop();Destroy(cameraTexture);cameraTexture=null;}
             encoder.Dispose();
@@ -143,7 +152,11 @@ namespace CampusCommons.Webcam
             openingPreview = false;
             message = "";
             // The user already pressed Start. The OS permission sheet can temporarily take focus.
-            BeginStudy(true);
+            if (startWhenReady)
+            {
+                startWhenReady = false;
+                BeginStudy(true);
+            }
         }
         IEnumerator Run(int epoch)
         {
@@ -200,10 +213,8 @@ namespace CampusCommons.Webcam
                 request.SetRequestHeader("Content-Type","image/jpeg");request.SetRequestHeader("Origin",local.Origin);
                 request.SetRequestHeader("X-Session-Token",local.Token);
                 yield return request.SendWebRequest();
-                string state=null;Decision decision=null;
-                if(request.result==UnityWebRequest.Result.Success){
-                    try{state=DecisionState(request.downloadHandler.text);decision=JsonUtility.FromJson<Decision>(request.downloadHandler.text);}catch(Exception){state=null;}
-                }
+                string reply = request.result == UnityWebRequest.Result.Success ? request.downloadHandler.text : null;
+                long responseCode = request.responseCode;
                 bool transient = request.result == UnityWebRequest.Result.ConnectionError ||
                     request.responseCode == 429 || request.responseCode >= 500;
                 request.Dispose();request=null;
@@ -217,30 +228,47 @@ namespace CampusCommons.Webcam
                     continue;
                 }
                 failedFrames = 0;
-                if (decision != null && decision.ok && decision.mode == "fast" &&
-                    !decision.observed && decision.screen == "unknown" && decision.probabilities == null)
+                if (!ApplyFrame(reply, captured, epoch))
                 {
-                    records.BreakObservation();
-                    message = decision.reason == "camera_unreadable" ? "카메라 영상 확인 필요" :
-                        screenSupported && !screenEnabled ? "화면 분석을 허용해 주세요" : "화면 확인 필요";
-                }
-                else
-                {
-                    if (state == null || decision == null || !decision.observed)
-                    { Fail("분석 오류입니다. 다시 시작해 주세요."); yield break; }
-                    var scores = decision.probabilities;
-                    records.Observe(captured, new double[] { scores.studying, scores.phone, scores.other, scores.away, scores.drowsy });
-                    string stable = records.Tracker?.Label;
-                    if (stable != null) { if (!session.Apply(epoch, stable)) yield break; message = ""; }
-                    else message = "분석 중";
+                    Debug.LogWarning("Study frame rejected (HTTP " + responseCode + ").");
+                    Fail("분석 응답을 읽지 못했습니다. 시작을 눌러 다시 시도해 주세요.");
+                    yield break;
                 }
                 float wait=1-(Time.realtimeSinceStartup-began);
                 if(wait>0)yield return new WaitForSecondsRealtime(wait);
             }
         }
-        public static string DecisionState(string json)
+        bool ApplyFrame(string json, double captured, int epoch)
         {
-            var r=JsonUtility.FromJson<Decision>(json);
+            if (string.IsNullOrEmpty(json) || !session.Running || session.Epoch != epoch) return false;
+            Decision decision;
+            try { decision = JsonUtility.FromJson<Decision>(json); }
+            catch (ArgumentException) { return false; }
+            if (decision == null || !decision.ok || decision.mode != "fast") return false;
+
+            var records = StudyRecordService.Instance;
+            if (!decision.observed)
+            {
+                // Unity can instantiate missing nested JSON objects. Use the wire status fields.
+                if (decision.screen != "unknown" || !string.IsNullOrEmpty(decision.state)) return false;
+                records.BreakObservation();
+                message = decision.reason == "camera_unreadable" ? "카메라 영상 확인 필요" :
+                    screenSupported && !screenEnabled ? "화면 분석을 허용해 주세요" : "화면 확인 필요";
+                return true;
+            }
+            if (ValidatedState(decision) == null) return false;
+            var p = decision.probabilities;
+            records.Observe(captured, new double[] { p.studying, p.phone, p.other, p.away, p.drowsy });
+            var stable = records.Tracker?.Label;
+            if (stable != null && !session.Apply(epoch, stable)) return false;
+            message = stable == null ? "분석 중" : "";
+            return true;
+        }
+
+        public static string DecisionState(string json) => ValidatedState(JsonUtility.FromJson<Decision>(json));
+
+        static string ValidatedState(Decision r)
+        {
             if(r==null||!r.ok||r.mode!="fast"||r.probabilities==null||StudySession.LabelFor(r.state)==null)return null;
             var p=r.probabilities;float[] values={p.studying,p.phone,p.other,p.away,p.drowsy};
             float sum=0,max=0;foreach(float v in values){if(float.IsNaN(v)||float.IsInfinity(v)||v<0||v>1)return null;sum+=v;max=Mathf.Max(max,v);}
@@ -344,7 +372,7 @@ namespace CampusCommons.Webcam
             GUI.Box(rect, GUIContent.none);
             GUI.Label(rect, content, timerText);
 
-            string notice = failure ?? (player && player.IsFirstPerson ? StatusFor(player) : null);
+            string notice = failure ?? (openingPreview ? message : player && player.IsFirstPerson ? StatusFor(player) : null);
             if (notice == null) return;
             content.text = notice;
             width = Mathf.Min(460, space);

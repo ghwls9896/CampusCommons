@@ -194,7 +194,15 @@ public static class LobbyAccountMenuVerification
         var session = (StudySession)typeof(LobbyStudyWebcam).GetField("session", Private).GetValue(study);
         Check(records.Begin() && session.Begin(true, true), "The fixture session could not start");
         double captured = Time.realtimeSinceStartupAsDouble;
-        for (int i = 0; i < 5; i++) records.Observe(captured + i, new[] { 1d, 0d, 0d, 0d, 0d });
+        var applyFrame = typeof(LobbyStudyWebcam).GetMethod("ApplyFrame", Private);
+        bool Apply(string json, double at) => (bool)applyFrame.Invoke(study, new object[] { json, at, session.Epoch });
+        const string unreadable = "{\"ok\":true,\"mode\":\"fast\",\"observed\":false,\"screen\":\"unknown\",\"reason\":\"camera_unreadable\"}";
+        const string noScreen = "{\"ok\":true,\"mode\":\"fast\",\"observed\":false,\"screen\":\"unknown\"}";
+        const string reading = "{\"ok\":true,\"mode\":\"fast\",\"observed\":true,\"state\":\"studying\",\"probabilities\":{\"studying\":1}}";
+        Check(Apply(unreadable, captured) && study.Status == "카메라 영상 확인 필요", "Unreadable first frame ended analysis");
+        Check(Apply(noScreen, captured + 1) && study.IsRunning && records.SessionMilliseconds == 0,
+            "Waiting for screen evidence should preserve the session without credit");
+        for (int i = 2; i < 7; i++) Check(Apply(reading, captured + i), "Valid frame after observation gap was lost");
         Check(records.SessionMilliseconds > 0 && records.TodayMilliseconds > 65000,
             "The session and daily timers should include classified study time");
         foreach (var state in new[] { "studying", "drowsy", "away", "phone", "other" })
