@@ -202,9 +202,22 @@ public static class LobbyAccountMenuVerification
         Check(Apply(unreadable, captured) && study.Status == "카메라 영상 확인 필요", "Unreadable first frame ended analysis");
         Check(Apply(noScreen, captured + 1) && study.IsRunning && records.SessionMilliseconds == 0,
             "Waiting for screen evidence should preserve the session without credit");
+        foreach (var notice in new[] {
+            ("screen_analyzing", "새 화면 분석 중"), ("screen_permission", "화면 분석 권한 필요"),
+            ("screen_ambiguous", "화면 내용 구분 중"), ("screen_model_failed", "화면 분석 재시도 중") })
+        {
+            Check(Apply(unreadable.Replace("camera_unreadable", notice.Item1), captured + 1)
+                && Status() == notice.Item2, "Unexpected screen status for " + notice.Item1);
+        }
         for (int i = 2; i < 7; i++) Check(Apply(reading, captured + i), "Valid frame after observation gap was lost");
         Check(records.SessionMilliseconds > 0 && records.TodayMilliseconds > 65000,
             "The session and daily timers should include classified study time");
+        double next = captured + 7;
+        foreach (var activity in new[] { "drowsy", "phone", "away" })
+        {
+            Check(Apply(reading.Replace("studying", activity), next++)
+                && Status() == StudySession.LabelFor(activity), "First strong observation was delayed for " + activity);
+        }
         foreach (var state in new[] { "studying", "drowsy", "away", "phone", "other" })
         {
             Check(session.Apply(session.Epoch, state) && Status() == StudySession.LabelFor(state),

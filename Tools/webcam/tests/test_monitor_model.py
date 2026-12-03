@@ -38,6 +38,28 @@ def arcade(draw, left, width):
         draw.text((left+35, y), line, fill='white', font=ImageFont.load_default(size=size))
 
 
+def paper(draw, left, width):
+    from PIL import ImageFont
+    draw.rectangle((0,0,1279,719),fill='#42454b')
+    draw.rectangle((190,0,1080,719),fill='white')
+    for i, line in enumerate(('Journal of Mathematics', 'Estimating the slope of a curve',
+            'Abstract', 'We study how local polynomial methods estimate derivatives.',
+            'Methods', 'The experiment compares the estimator on smooth curves.',
+            'Results', 'Error decreases as the sampling density increases.',
+            'References', '1. Introduction to numerical analysis.')):
+        draw.text((235,38+i*62), line, font=ImageFont.load_default(size=27 if i<3 else 23), fill='#202020')
+
+
+def video(draw, left, width):
+    from PIL import ImageFont
+    arcade(draw, left, width)
+    draw.rectangle((0,0,1279,66),fill='#181818')
+    draw.text((28,12), 'YouTube', font=ImageFont.load_default(size=32), fill='white')
+    draw.rectangle((0,629,1279,719),fill='#181818')
+    draw.line((20,641,1240,641),fill='#ff3030',width=4)
+    draw.text((28,658), 'Space Invaders gameplay highlights   |   Arcade channel',font=ImageFont.load_default(size=24),fill='white')
+
+
 @unittest.skipUnless(os.environ.get('QEV_MONITOR_RUNTIME'), 'opt-in offline QEV monitor test')
 class MonitorModelTests(unittest.TestCase):
     def test_entire_monitor_lecture_game_and_split_view(self):
@@ -46,11 +68,16 @@ class MonitorModelTests(unittest.TestCase):
         root = Path(os.environ['QEV_MONITOR_RUNTIME'])
         model = QEVBackend.load(root/'model', root/'hf-cache/hub')
         for panes, expected in [((lecture,), 'study'), ((arcade,), 'other'),
-                                ((lecture, arcade), 'unknown'), ((arcade, lecture), 'unknown')]:
+                                ((lecture, arcade), 'unknown'), ((arcade, lecture), 'unknown'), ((paper,), 'study'), ((video,), 'other')]:
             with self.subTest(panes=[p.__name__ for p in panes]), Image.new('RGB', (1280, 720)) as image:
                 width = image.width // len(panes)
                 for i, paint in enumerate(panes):
                     paint(ImageDraw.Draw(image), i * width, width)
                 with BytesIO() as buffer:
                     image.save(buffer, format='JPEG', quality=85)
-                    self.assertEqual(model.classify_screen(buffer.getvalue()), expected)
+                    title, words = '', ''
+                    if panes == (paper,):
+                        title, words = 'Numerical analysis.pdf', 'Abstract Methods Results References'
+                    if panes == (video,):
+                        title, words = 'Space Invaders gameplay highlights - YouTube', 'Space Invaders GAME OVER'
+                    self.assertEqual(model.classify_screen(buffer.getvalue(), title=title, words=words), expected)

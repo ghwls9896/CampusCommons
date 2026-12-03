@@ -11,7 +11,7 @@ namespace CampusCommons.Webcam
     [Serializable]
     public sealed class RuntimePackageManifest
     {
-        public const int CurrentStudyProtocol = 4;
+        public const int CurrentStudyProtocol = 5;
         public int schema, studyProtocol;
         public string platform, archive, sha256, python, minimumOS;
         public long archiveBytes, unpackedBytes;

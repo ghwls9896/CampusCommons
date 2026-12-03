@@ -68,7 +68,7 @@ class LiveTests(unittest.TestCase):
                 return {'state': 'screen', 'mode': 'fast',
                         'probabilities': dict(paper=.04, screen=.86, phone=0, other=.1, away=0, drowsy=0)}
 
-            def classify_screen(self, image, model_lock=None):
+            def classify_screen(self, image, **kwargs):
                 return 'study' if image == '교재.pdf'.encode() else 'other'
 
         with running(live.Handler) as (server, endpoint):

@@ -44,7 +44,7 @@ class MacDesktop:
         return Window(**item) if item else None
 
     def capture(self, window):
-        payload = self.call('capture', window.id, str(window.pid), window.display, timeout=5)
+        payload = self.call('capture', window.id, str(window.pid), window.display, timeout=10)
         return b64decode(payload.get('image', ''), validate=True), payload.get('words', '')
 
 

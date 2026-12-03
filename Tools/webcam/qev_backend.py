@@ -8,6 +8,7 @@ from io import BytesIO
 from contextlib import nullcontext
 import gc
 import math
+import re
 from pathlib import Path
 import time
 
@@ -31,6 +32,10 @@ CAMERA_CRITERIA = {
 HANDSET_CRITERIA = {
     'handset': 'The person is holding or touching a small smartphone, reading its display, tapping, texting or calling.',
     'unused': 'Hands are empty, holding a book, paper or another object, or resting. A phone left on the desk is unused.',
+}
+SEAT_CRITERIA = {
+    'empty': 'The foreground seat is empty. People on a screen, in a poster or far behind the seat do not occupy it.',
+    'occupied': 'A real person is at the foreground seat. A partly visible person, or one slumped on the desk, still occupies it.',
 }
 POSTURE_CRITERIA = {
     'rest': 'The head is resting on the desk, pillow or folded arms, or the eyes are closed with a slumped posture.',
@@ -184,13 +189,22 @@ class QEVBackend:
             return result
         scores = result['probabilities']
         state = result['state']
+        if state in ('away', 'screen', 'other') and scores['away'] >= .16 and scores[state] < .65:
+            seat = self.classify_with(data, SEAT_CRITERIA, 'Check whether the foreground desk seat is occupied.')
+            result['seconds'] += seat['seconds']
+            empty = seat['probabilities']['empty']
+            if empty >= .80:
+                return self.refine_pose(result, 'away', empty)
+            if empty <= .15:
+                result = self.refine_pose(result, 'away', min(scores['away'], empty))
+                state, scores = result['state'], result['probabilities']
         if state != 'away' and state != 'phone' and .12 <= scores['phone'] < .60:
             handset = self.classify_with(data, HANDSET_CRITERIA,
                 'Inspect what the foreground person is holding and using in this camera image.')
             result['seconds'] += handset['seconds']
             if handset['probabilities']['handset'] >= .80:
                 return self.refine_pose(result, 'phone', handset['probabilities']['handset'])
-        if state == 'drowsy' or (state in ('paper', 'screen') and scores['drowsy'] >= .15 and scores[state] < .55):
+        if state == 'drowsy' or (state in ('paper', 'screen', 'other') and scores['drowsy'] >= .15 and scores[state] < .55):
             posture = self.classify_with(data, POSTURE_CRITERIA,
                 'Inspect the eyes, head support, hands and material directly under the head.')
             result['seconds'] += posture['seconds']
@@ -214,23 +228,53 @@ class QEVBackend:
         winner = max(updated, key=updated.get)
         return {**result, 'state': winner, 'confidence': updated[winner], 'probabilities': updated}
 
-    def classify_screen(self, data, model_lock=None):
+    def classify_screen(self, data, model_lock=None, title="", words=""):
         from PIL import Image
 
         def classify(view, description):
             with model_lock if model_lock is not None else nullcontext():
-                response = self.classify_with(view, SCREEN_CRITERIA, description)
+                return self.classify_with(view, SCREEN_CRITERIA, description)
+
+        def verdict(response):
             return response['state'] if response.get('confidence', 0) >= .65 else 'unknown'
 
-        result = classify(data, 'One entire monitor, possibly showing several windows. '
-                                'Judge the dominant visible activity across the whole image.')
-        if result == 'unknown':
-            return result
+        overview = classify(data, 'One entire monitor, possibly showing several windows. '
+                                  'Judge the dominant visible activity across the whole image.')
+        if not overview.get('observed', True):
+            return 'unknown'
+        result = verdict(overview)
         with Image.open(BytesIO(data)) as image:
-            for region in split_regions(image):
+            regions = split_regions(image)
+            if regions:
+                # A blank PDF margin or a black player border is not a second activity.
+                for bounds in regions:
+                    with image.crop(bounds) as side, side.convert('L').resize((40, 32)) as preview:
+                        if max(preview.histogram()) > .96 * preview.width * preview.height:
+                            regions = ()
+                            break
+            if result == 'unknown' and not regions:
+                # Require agreement with visible content; a video host or a PDF suffix alone gives no credit.
+                evidence = words[:4000].casefold()
+                academic = sum(bool(re.search(pattern, evidence)) for pattern in
+                    (r'\babstract\b|초록', r'\b(methods?|methodology)\b|연구 방법', r'\bresults?\b|연구 결과',
+                     r'\b(references|bibliography)\b|참고문헌', r'\b(lecture|theorem|equation)\b|강의|정리 증명'))
+                media = re.search(r'youtube|유튜브', title, re.I)
+                recreation = re.search(r'gameplay|walkthrough|music video|highlights|먹방|예능|쇼츠|뮤직비디오|게임플레이', title, re.I)
+                probs = overview['probabilities']
+                if academic >= 2 and not recreation and probs['study'] >= max(.25, probs['other'] + .05):
+                    return 'study'
+                if media and recreation and academic == 0 and probs['other'] >= max(.25, probs['study'] + .05):
+                    return 'other'
+                if overview['state'] in ('study', 'other') and overview['confidence'] >= .48:
+                    alternatives = sorted(probs.values(), reverse=True)
+                    if alternatives[0] - alternatives[1] >= .15:
+                        return overview['state']
+            if result == 'unknown':
+                return result
+            for region in regions:
                 with image.crop(region) as pane, BytesIO() as buffer:
                     pane.save(buffer, format='JPEG', quality=85)
-                    if classify(buffer.getvalue(), 'One large pane of a split display.') != result:
+                    if verdict(classify(buffer.getvalue(), 'One large pane of a split display.')) != result:
                         return 'unknown'
         return result
 

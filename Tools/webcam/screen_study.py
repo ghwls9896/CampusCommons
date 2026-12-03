@@ -7,7 +7,7 @@ from threading import Lock
 import time
 
 REFRESH_SECONDS = 3
-MAX_AGE_SECONDS = 4.5
+MAX_AGE_SECONDS = 8
 CURRENT_WINDOW = object()
 
 
@@ -55,6 +55,7 @@ class ScreenStudy:
         self.lock = Lock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='study-window')
         self.enabled = False
+        self.reason = "screen_permission"
         self.current = None
         self.revision = 0
         self.sample = None
@@ -76,6 +77,9 @@ class ScreenStudy:
             self.enabled = True
 
     def reset_context(self, context):
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
         self.revision += 1
         self.current = context
         self.sample = None
@@ -97,48 +101,65 @@ class ScreenStudy:
         if window is CURRENT_WINDOW:
             window = current
         with self.lock:
+            self.reason = 'screen_analyzing'
+            if not self.enabled:
+                self.reason = 'screen_permission'
+                return 'unknown'
+            if current is None:
+                self.reason = 'screen_no_window' if self.desktop.permitted() else 'screen_permission'
+                return 'unknown'
             if window is None or current != window or self.current != window.context:
                 return 'unknown'
             if SENSITIVE_TITLE.search(window.title):
+                self.reason = 'screen_private'
                 return 'unknown'
             now = time.monotonic()
             if self.pending and self.pending.done():
-                revision, sampled, result = self.pending.result()
+                revision, sampled, result, reason = self.pending.result()
                 self.pending = None
                 if revision == self.revision:
-                    self.sample = sampled, result
+                    self.sample = sampled, result, reason
             if self.pending is None and now >= self.next_capture:
                 self.next_capture = now + REFRESH_SECONDS
-                self.pending = self.worker.submit(self.capture, window, self.revision, now)
+                self.pending = self.worker.submit(self.capture, window, self.revision)
             if self.sample and now - self.sample[0] <= MAX_AGE_SECONDS:
+                self.reason = self.sample[2]
                 return self.sample[1]
+            if self.sample:
+                self.reason = 'screen_delayed'
             return 'unknown'
 
-    def capture(self, window, revision, sampled):
+    def capture(self, window, revision):
+        sampled = time.monotonic()
+        def missing(reason):
+            return revision, sampled, 'unknown', reason
         try:
-            # Drop work that belongs to a previous foreground window.
-            with self.lock:
-                if revision != self.revision or not self.enabled:
-                    return revision, sampled, 'unknown'
             if self.desktop.active() != window:
-                return revision, sampled, 'unknown'
+                return missing('screen_analyzing')
             image, words = self.desktop.capture(window)
-            if self.desktop.active() != window or SENSITIVE_CONTENT.search(words):
-                return revision, sampled, 'unknown'
+            if self.desktop.active() != window:
+                return missing('screen_analyzing')
+            if SENSITIVE_CONTENT.search(words):
+                return missing('screen_private')
             if not image:
-                return revision, sampled, 'unknown'
+                return missing('screen_capture_failed')
             digest = sha256(image).digest()
             with self.lock:
                 if revision != self.revision:
-                    return revision, sampled, 'unknown'
+                    return missing('screen_analyzing')
                 previous = self.last_image
-            result = previous[1] if previous and previous[0] == digest else self.classify_image(image)
+            if previous and previous[0] == digest:
+                result = previous[1]
+            else:
+                try:
+                    result = self.classify_image(image, window.title, words)
+                except Exception:
+                    return missing('screen_model_failed')
             if self.desktop.active() != window:
-                return revision, sampled, 'unknown'
+                return missing('screen_analyzing')
             with self.lock:
                 if revision == self.revision:
                     self.last_image = digest, result
-            return revision, sampled, result
+            return revision, sampled, result, 'screen_ambiguous' if result == 'unknown' else ''
         except Exception:
-            # Errors from OS capture, OCR, or model execution provide no study evidence.
-            return revision, sampled, 'unknown'
+            return missing('screen_capture_failed')

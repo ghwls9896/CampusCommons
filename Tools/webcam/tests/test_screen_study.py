@@ -32,7 +32,7 @@ class ScreenStudyTests(unittest.TestCase):
     def test_active_window_is_captured_without_selection_after_permission(self):
         pdf = Window('1', 3, 'chrome.exe', 'Chrome', '교재.pdf')
         desktop = FakeDesktop(pdf)
-        with ScreenStudy(desktop, lambda _: 'other') as screen:
+        with ScreenStudy(desktop, lambda *_: 'other') as screen:
             self.assertEqual(screen.observe(), 'unknown')
             self.assertEqual(desktop.captured, [])
             screen.enable()
@@ -41,16 +41,28 @@ class ScreenStudyTests(unittest.TestCase):
             self.assertEqual(screen.observe(), 'other')
         self.assertEqual(desktop.captured, [pdf])
 
+    def test_capture_failure_and_model_ambiguity_report_different_reasons(self):
+        desk = FakeDesktop(Window('1', 9, 'Chrome', 'Chrome', 'Lecture'))
+        for jpeg, reason in [(b'', 'screen_capture_failed'), (b'fixture', 'screen_ambiguous')]:
+            desk.capture = lambda _, data=jpeg: (data, '')
+            with self.subTest(reason=reason), ScreenStudy(desk, lambda *_: 'unknown') as screen:
+                screen.enable()
+                screen.observe()
+                self.assertEqual(screen.reason, 'screen_analyzing')
+                screen.pending.result(2)
+                self.assertEqual(screen.observe(), 'unknown')
+                self.assertEqual(screen.reason, reason)
+
     def test_sensitive_title_is_not_captured(self):
         desktop = FakeDesktop(Window('1', 3, 'chrome.exe', 'Chrome', '결제 - 강의'))
-        with ScreenStudy(desktop, lambda _: 'study') as screen:
+        with ScreenStudy(desktop, lambda *_: 'study') as screen:
             screen.enable()
             self.assertEqual(screen.observe(), 'unknown')
         self.assertEqual(desktop.captured, [])
 
     def test_tab_change_during_webcam_inference_invalidates_snapshot(self):
         desktop = FakeDesktop(Window('1', 3, 'chrome.exe', 'Chrome', 'Video A'))
-        with ScreenStudy(desktop, lambda _: 'study') as screen:
+        with ScreenStudy(desktop, lambda *_: 'study') as screen:
             screen.enable()
             self.assertEqual(screen.observe(), 'unknown')
             screen.pending.result(2)
@@ -112,7 +124,7 @@ class ScreenStudyTests(unittest.TestCase):
     def test_small_chat_foreground_does_not_decide_the_whole_monitor(self):
         chat = Window('1', 3, 'com.discord.Discord', 'Discord', 'Chat')
         desktop = FakeDesktop(chat)
-        with ScreenStudy(desktop, lambda _: 'unknown') as screen:
+        with ScreenStudy(desktop, lambda *_: 'unknown') as screen:
             screen.enable()
             self.assertEqual(screen.observe(), 'unknown')
             screen.pending.result(2)
@@ -123,7 +135,7 @@ class ScreenStudyTests(unittest.TestCase):
         from dataclasses import replace
         pdf = Window('1', 3, 'chrome.exe', 'Chrome', 'Lecture', display='display-A')
         desktop = FakeDesktop(pdf)
-        with ScreenStudy(desktop, lambda _: 'study') as screen:
+        with ScreenStudy(desktop, lambda *_: 'study') as screen:
             screen.enable()
             screen.observe()
             screen.pending.result(2)
@@ -143,7 +155,7 @@ class ScreenStudyTests(unittest.TestCase):
         bounds = (-1600, -120, 0, 780)
         window = Window('10', 20, 'test.exe', 'fixture', 'Small window', str((3, bounds)))
         desktop.active = lambda: window
-        desktop.monitor_bounds = lambda _: (3, bounds)
+        desktop.monitor_bounds = lambda *_: (3, bounds)
         capture = Mock()
         capture.grab.return_value = SimpleNamespace(size=(1600, 900), bgra=b'\0' * (1600 * 900 * 4))
         desktop.grabber = lambda: nullcontext(capture)
@@ -161,7 +173,7 @@ class ScreenStudyTests(unittest.TestCase):
                                 ('Email address   Enter your password', 'unknown')]:
             desktop = FakeDesktop(pdf)
             desktop.capture = lambda _, words=words: (b'fixture', words)
-            with self.subTest(words=words), ScreenStudy(desktop, lambda _: 'study') as screen:
+            with self.subTest(words=words), ScreenStudy(desktop, lambda *_: 'study') as screen:
                 screen.enable()
                 screen.observe()
                 screen.pending.result(2)
@@ -170,7 +182,7 @@ class ScreenStudyTests(unittest.TestCase):
     def test_same_window_tab_change_discards_old_decision(self):
         pdf = Window('1', 3, 'com.google.Chrome', 'Chrome', '교재.pdf - Chrome')
         desktop = FakeDesktop(pdf)
-        with ScreenStudy(desktop, lambda _: 'study' if desktop.window == pdf else 'other') as screen:
+        with ScreenStudy(desktop, lambda *_: 'study' if desktop.window == pdf else 'other') as screen:
             screen.enable()
             self.assertEqual(screen.observe(), 'unknown')
             screen.pending.result(2)
@@ -180,8 +192,6 @@ class ScreenStudyTests(unittest.TestCase):
             desktop.window = Window('2', 3, 'com.google.Chrome', 'Chrome', '다른 창.pdf')
             self.assertEqual(screen.observe(), 'unknown')
             screen.pending.result(2)
-            screen.observe()
-            screen.pending.result(2)
             self.assertEqual(screen.observe(), 'other')
         self.assertEqual(desktop.captured[-1].id, '2')
 
@@ -190,7 +200,9 @@ class ScreenStudyTests(unittest.TestCase):
         started = threading.Event()
         finish = threading.Event()
 
-        def classify(_):
+        def classify(_, title, words):
+            if title == 'Video B':
+                return 'other'
             started.set()
             finish.wait(2)
             return 'study'
@@ -203,7 +215,7 @@ class ScreenStudyTests(unittest.TestCase):
             self.assertEqual(screen.observe(), 'unknown')
             finish.set()
             screen.pending.result(2)
-            self.assertEqual(screen.observe(), 'unknown')
+            self.assertEqual(screen.observe(), 'other')
 
     def test_unchanged_monitor_is_recaptured_without_repeating_inference(self):
         from unittest.mock import Mock

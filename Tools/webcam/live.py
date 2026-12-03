@@ -25,8 +25,8 @@ def configure(server, backend, model_label, *, unity=False, desktop=None, auto_s
     server.model_lock = threading.Lock()
     server.unity = unity
 
-    def classify_screen(image):
-        return backend.classify_screen(image, model_lock=server.model_lock)
+    def classify_screen(image, title, words):
+        return backend.classify_screen(image, model_lock=server.model_lock, title=title, words=words)
 
     server.screen = ScreenStudy(desktop, classify_screen) if desktop else None
     if server.screen and auto_screen and desktop.permitted():
@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/config':
             return self.send(200, {'interval_ms': 1000, 'mode': getattr(self.server.backend, 'mode', 'fast'),
                                    'device': self.server.backend.device,
-                                   'study_protocol': 4 if self.server.unity else 0,
+                                   'study_protocol': 5 if self.server.unity else 0,
                                    'screen_capture': self.server.screen is not None,
                                    'screen_enabled': bool(self.server.screen and self.server.screen.enabled),
                                    'model': self.server.model_label})
@@ -120,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
                     evidence = (screen.observe(window) if screen and camera['state'] in ('paper', 'screen')
                                 and scores['paper'] <= .5 else 'unknown')
                     result.update(combine(scores, evidence))
+                    if not result['observed']:
+                        result['reason'] = screen.reason if screen else 'screen_unsupported'
                 else:
                     result.update(observed=False, screen='unknown', reason='camera_unreadable')
             else:

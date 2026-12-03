@@ -252,8 +252,19 @@ namespace CampusCommons.Webcam
                 // Unity can instantiate missing nested JSON objects. Use the wire status fields.
                 if (decision.screen != "unknown" || !string.IsNullOrEmpty(decision.state)) return false;
                 records.BreakObservation();
-                message = decision.reason == "camera_unreadable" ? "카메라 영상 확인 필요" :
-                    screenSupported && !screenEnabled ? "화면 분석을 허용해 주세요" : "화면 확인 필요";
+                switch (decision.reason)
+                {
+                    case "camera_unreadable": message = "카메라 영상 확인 필요"; break;
+                    case "screen_unsupported": message = "화면 캡처를 사용할 수 없음"; break;
+                    case "screen_permission": message = "화면 분석 권한 필요"; screenEnabled = false; break;
+                    case "screen_no_window": message = "사용 중인 창을 찾는 중"; break;
+                    case "screen_model_failed": message = "화면 분석 재시도 중"; break;
+                    case "screen_capture_failed": message = "화면 캡처 실패 · 권한 확인"; break;
+                    case "screen_private": message = "개인정보 화면 · 측정 대기"; break;
+                    case "screen_delayed":
+                    case "screen_analyzing": message = "새 화면 분석 중"; break;
+                    default: message = "화면 내용 구분 중"; break;
+                }
                 return true;
             }
             if (ValidatedState(decision) == null) return false;

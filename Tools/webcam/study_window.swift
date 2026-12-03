@@ -38,9 +38,12 @@ func activeWindow() -> StudyWindow? {
           app.activationPolicy == .regular, let identifier = app.bundleIdentifier else { return nil }
     let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let items = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
-    for item in items {
-        guard item[kCGWindowOwnerPID as String] as? Int32 == pid, item[kCGWindowLayer as String] as? Int == 0,
-              let id = item[kCGWindowNumber as String] as? UInt32,
+    // Fullscreen players can use a raised window; prefer the front app's normal content.
+    let candidates = items.filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
+    let ordered = candidates.filter { $0[kCGWindowLayer as String] as? Int == 0 } +
+                  candidates.filter { ($0[kCGWindowLayer as String] as? Int ?? -1) > 0 }
+    for item in ordered {
+        guard let id = item[kCGWindowNumber as String] as? UInt32,
               let bounds = item[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
               frame.width >= 100, frame.height >= 80, let display = monitor(containing: frame) else { continue }
@@ -50,6 +53,12 @@ func activeWindow() -> StudyWindow? {
                            frame: frame, display: display)
     }
     return nil
+}
+
+func stillActive(_ expected: StudyWindow) -> Bool {
+    guard let current = activeWindow() else { return false }
+    return current.id == expected.id && current.pid == expected.pid &&
+           current.display == expected.display && current.title == expected.title
 }
 
 func dictionary(_ window: StudyWindow) -> [String: Any] {
@@ -65,7 +74,7 @@ func output(_ value: [String: Any]) throws {
 func capture(_ foreground: StudyWindow) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     guard let display = content.displays.first(where: { $0.displayID == foreground.display }),
-          activeWindow() == foreground else {
+          stillActive(foreground) else {
         try output([:])
         return
     }
@@ -81,11 +90,12 @@ func capture(_ foreground: StudyWindow) async throws {
     config.height = max(1, Int(displayFrame.height * scale))
     config.showsCursor = false
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    guard activeWindow() == foreground else {
+    guard stillActive(foreground) else {
         try output([:])
         return
     }
     let recognition = VNRecognizeTextRequest()
+    recognition.usesLanguageCorrection = false
     recognition.recognitionLevel = .accurate
     recognition.recognitionLanguages = ["ko-KR", "en-US"]
     try? VNImageRequestHandler(cgImage: image).perform([recognition])

@@ -8,6 +8,7 @@
     "Assets/Webcam/",
     "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
     "Tools/webcam/",
+    "Tools/study/StudyTests.cs",
     "Tools/distribution/prepare_runtime.py",
     "Tools/distribution/smoke_runtime.py",
     "docs/study/RECORDS.md",

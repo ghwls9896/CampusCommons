@@ -42,6 +42,17 @@ class QEVContractTests(unittest.TestCase):
         self.assertAlmostEqual(sum(result['probabilities'].values()), 1)
         self.assertAlmostEqual(result['probabilities']['phone'], .9)
 
+    def test_uncertain_empty_seat_uses_foreground_occupancy(self):
+        from unittest.mock import Mock
+        backend = self.backend().QEVBackend.__new__(self.backend().QEVBackend)
+        backend.classify_with = Mock(side_effect=[
+            dict(state='away', seconds=.4, probabilities=dict(paper=.1, screen=.15, phone=.05, other=.2, drowsy=.1, away=.4)),
+            dict(seconds=.2, probabilities=dict(empty=.86, occupied=.14))])
+        result = backend.classify_pose(b'fixture')
+        self.assertEqual(result['state'], 'away')
+        self.assertAlmostEqual(result['confidence'], .86)
+        self.assertAlmostEqual(sum(result['probabilities'].values()), 1)
+
     def test_drowsy_result_is_accepted_without_a_sixth_unknown_category(self):
         result = self.backend().validate_answer({'choice': 'other', 'abstained': True, 'probabilities': {
             'studying': .19, 'phone': .19, 'other': .24, 'away': .19, 'drowsy': .19}})
