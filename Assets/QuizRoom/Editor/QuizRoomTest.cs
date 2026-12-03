@@ -161,6 +161,8 @@ namespace CampusCommons.Quiz.Editor
                     if (Time.time - changed < 4)
                     {
                         Check(stage && stage.transform.Find("Student character") && stage.transform.Find("Lobby participant"), "Both dressed avatars must appear at the board");
+                        Check(stage.GetComponentsInChildren<Transform>().Any(part => part.name == "Lv15 - Ascension crown"),
+                            "The equipped opponent reward was lost in the ceremony");
                         Check(!board.GetComponentsInChildren<UnityEngine.UI.Text>().Any(t => t.text == "대전 결과"),
                             "Review appeared before the ceremony finished");
                         var anchors = new System.Collections.Generic.List<string>();
@@ -171,7 +173,7 @@ namespace CampusCommons.Quiz.Editor
                         };
                         typeof(QuizRoom).GetMethod("DrawFinaleNames", BindingFlags.Instance | BindingFlags.NonPublic)
                             .Invoke(room, new object[] { collect });
-                        Check(anchors.Contains("퀴즈검사2") && anchors.Contains("상대3"), "Finale name or level missing");
+                        Check(anchors.Contains("퀴즈검사2") && anchors.Contains("상대15"), "Finale name or level missing");
                         Apply(room.Match);
                         return;
                     }
@@ -200,7 +202,7 @@ namespace CampusCommons.Quiz.Editor
             var avatars = lobby.GetType().GetField("avatars", flags).GetValue(lobby);
             avatars.GetType().GetMethod("Bind").Invoke(avatars, new object[] { player });
             var peerType = avatars.GetType().Assembly.GetType("CampusCommons.Multiplayer.LobbyPeer");
-            var peer = JsonUtility.FromJson("{\"id\":\"other\",\"nickname\":\"상대\",\"level\":3,\"pose\":{\"motion\":\"idle\"}}", peerType);
+            var peer = JsonUtility.FromJson("{\"id\":\"other\",\"nickname\":\"상대\",\"level\":15,\"back_rewards\":1120,\"pose\":{\"motion\":\"idle\"}}", peerType);
             var pos = GameObject.Find("Quiz Seat 02").transform.position - Vector3.up * .72f;
             var pose = peerType.GetField("pose").GetValue(peer);
             pose.GetType().GetField("x").SetValue(pose, pos.x);
@@ -224,7 +226,7 @@ namespace CampusCommons.Quiz.Editor
         static QuizDuelState Round(string phase, bool paired)
         {
             var self = new QuizDuelPlayer { slot = 0, nickname = "퀴즈검사", level = 2 };
-            var partner = new QuizDuelPlayer { slot = 1, nickname = "상대", level = 3 };
+            var partner = new QuizDuelPlayer { slot = 1, nickname = "상대", level = 15 };
             return new QuizDuelState { phase = phase, round_id = "round",
                 players = paired ? new[] { self, partner } : new[] { self } };
         }
@@ -234,6 +236,16 @@ namespace CampusCommons.Quiz.Editor
 
         static void CheckQuizModels()
         {
+            var winner = typeof(QuizRoom).Assembly.GetType("CampusCommons.Quiz.QuizFinale")
+                .GetMethod("Winner", BindingFlags.NonPublic | BindingFlags.Static);
+            var left = new QuizDuelResult { slot = 0, score = 19, max_points = 10, earned_points = 5.9f };
+            var right = new QuizDuelResult { slot = 1, score = 10, max_points = 10, earned_points = 6 };
+            int WinningSlot() => (int)winner.Invoke(null, new object[] { right, left });
+            Check(WinningSlot() == 1, "Weighted points should determine the winner regardless of result order");
+            left.earned_points = 6;
+            Check(WinningSlot() == -1, "Equal totals should produce a draw");
+            left.max_points = right.max_points = 0;
+            Check(WinningSlot() == 0, "Older result payload should use the original scores");
             var difficulty = new QuizDuelState { target_level = 7, difficulty_mode = "pending" };
             Check(!difficulty.DifficultyLabel.Contains("Lv."), "Unconfirmed target displayed as applied");
             difficulty.difficulty_mode = "standard";

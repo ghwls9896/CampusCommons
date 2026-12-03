@@ -14,6 +14,7 @@ namespace CampusCommons.Quiz
         readonly Transform[] arms = new Transform[2], elbows = new Transform[2], hands = new Transform[2];
         readonly Transform[] thighs = new Transform[2], knees = new Transform[2], feet = new Transform[2];
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
+        readonly HashSet<Transform> attachedCuffs = new HashSet<Transform>();
         readonly bool humanoid;
         public readonly string Name;
         public readonly int Level;
@@ -57,6 +58,16 @@ namespace CampusCommons.Quiz
                 thighs[i] = Bone(left ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg, left ? "Left leg" : "Right leg");
                 knees[i] = Bone(left ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg);
                 feet[i] = Bone(left ? HumanBodyBones.LeftFoot : HumanBodyBones.RightFoot);
+                if (hands[i])
+                {
+                    string follower = left ? "Left wrist bone follower" : "Right wrist bone follower";
+                    foreach (var part in copies.Values)
+                        if (part.name == follower)
+                        {
+                            part.SetParent(hands[i], true);
+                            attachedCuffs.Add(part);
+                        }
+                }
             }
         }
 
@@ -147,7 +158,7 @@ namespace CampusCommons.Quiz
             // Follow orbiting accessories and attached effects even during the cutaway.
             // If the peer leaves after grading, retain their last appearance.
             foreach (var pair in copies)
-                if (pair.Key && pair.Value != root)
+                if (pair.Key && pair.Value != root && !attachedCuffs.Contains(pair.Value))
                 {
                     pair.Value.SetLocalPositionAndRotation(pair.Key.localPosition, pair.Key.localRotation);
                     pair.Value.localScale = pair.Key.localScale;
