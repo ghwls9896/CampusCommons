@@ -46,6 +46,12 @@ namespace CampusCommons.TeamShop
         private Player player;
         private Transform model;
         private StyleShopNpc nearestNpc;
+        // Resolved from the permanent lobby SHOP anchor in every newly loaded
+        // scene. No Editor-only binder or manual prefab edit is required.
+        private StyleShopNpc autoBoundShopNpc;
+        private const string LobbyShopAnchorName =
+            "Shop interaction anchor - connect catalogue here";
+        private const string LobbyShopLabelName = "Shop label";
         private StyleShopEffects visualEffects;
         private float nextFind;
         private float nextNpcFind;
@@ -241,8 +247,46 @@ namespace CampusCommons.TeamShop
                 equippedFx.Contains("fx:silver_sparks") && owned.Contains("fx:silver_sparks"));
         }
 
+        // The cafe scene already contains a SHOP interaction anchor, but the
+        // old Play-only Editor test binder never serialized StyleShopNpc.
+        // Bind it automatically in normal runtime on each fresh scene load.
+        // This keeps the shared lobby scene/prefab untouched and works in builds.
+        private void EnsureLobbyShopNpc()
+        {
+            if (autoBoundShopNpc != null && autoBoundShopNpc.gameObject.activeInHierarchy)
+                return;
+
+            autoBoundShopNpc = null;
+            Transform anchor = null;
+            Transform sign = null;
+            foreach (Transform candidate in FindObjectsByType<Transform>(FindObjectsSortMode.None))
+            {
+                if (!candidate || !candidate.gameObject.activeInHierarchy) continue;
+                if (candidate.name == LobbyShopAnchorName)
+                {
+                    anchor = candidate;
+                    break;
+                }
+                // Some cafe revisions keep the STYLE SHOP sign but have not
+                // generated the original anchor. Its name is a safe fallback.
+                if (candidate.name == LobbyShopLabelName &&
+                    candidate.GetComponent<TextMesh>() != null)
+                    sign = candidate;
+            }
+
+            Transform target = anchor != null ? anchor : sign;
+            if (target == null) return;
+
+            autoBoundShopNpc = target.GetComponent<StyleShopNpc>();
+            if (autoBoundShopNpc == null)
+                autoBoundShopNpc = target.gameObject.AddComponent<StyleShopNpc>();
+            Debug.Log("[Style SHOP] Lobby interaction linked automatically: " +
+                target.name + " (F key; no Editor test menu).");
+        }
+
         private void FindNearestNpc()
         {
+            EnsureLobbyShopNpc();
             nearestNpc = null;
             if (!player) return;
             float best = float.MaxValue;
@@ -660,7 +704,20 @@ namespace CampusCommons.TeamShop
                     original != null ? original.Name : null);
             }
 
-            if (slot == SlotType.Bottom)
+            if (slot == SlotType.Top)
+            {
+                // A newly created account can start with a completely empty
+                // Top slot in its saved appearance and on the prefab. The
+                // retired shop TShirt is the real free Starter Top garment:
+                // resolve it by stable Sunbox name, not the current slot.
+                if (prefabItem != null && !IsListedShopClothing(slot, prefabItem))
+                    return prefabItem;
+                if (savedItem != null && !IsListedShopClothing(slot, savedItem))
+                    return savedItem;
+                ClothingItem originalTop = FindUsableClothing(avatar, slot, "TShirt");
+                if (originalTop != null) return originalTop;
+            }
+            else if (slot == SlotType.Bottom)
             {
                 // An old shop patch may have captured Tracksuit Pants as the
                 // starter simply because that is what was worn at the time.
