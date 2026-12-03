@@ -30,9 +30,13 @@ namespace CampusCommons.Quiz.Editor
                 object value = null;
                 if (typeof(T) == typeof(AuthResponse))
                     value = new AuthResponse { access_token = "fixture", refresh_token = "fixture", expires_at = 4000000000,
-                        user = new AuthUser { id = "quiz-test", email_confirmed_at = "date" } };
+                        user = new AuthUser { id = "quiz-finale-demo", email_confirmed_at = "date", user_metadata = new AvatarUserMetadata {
+                            campus_avatar_v1 = new CampusCommons.Multiplayer.LobbyAppearance {
+                                items = new[] { "Shirt", "Pants", "Suit Shoes", "", "" }, colors = new int[5]
+                            }
+                        } } };
                 if (typeof(T) == typeof(AccountProfile))
-                    value = new AccountProfile { user_id = "quiz-test", nickname = "퀴즈검사", level = 2 };
+                    value = new AccountProfile { user_id = "quiz-finale-demo", nickname = "퀴즈검사", level = 2 };
                 return Task.FromResult((T)value);
             }
         }
@@ -87,6 +91,7 @@ namespace CampusCommons.Quiz.Editor
                 if (step == 1)
                 {
                     player = UnityEngine.Object.FindAnyObjectByType<Player>();
+                    if (!player || !player.transform.Find("Student character") || !Camera.main) return;
                     room = player.GetComponent<QuizRoom>();
                     Check(room && !room.BlocksMovement, "Quiz component missing or blocks lobby");
                     var portal = UnityEngine.Object.FindObjectsByType<Portal>().First(p => p.destination == Portal.Space.Quiz);
@@ -144,11 +149,33 @@ namespace CampusCommons.Quiz.Editor
                         stages = new[] { new QuizDuelStage { level = 2, max_points = 3,
                             earned_points = 1.24f, accuracy_percent = 41.25f, elapsed_ms = 15000, xp = 11 } }
                     } };
+                    Array.Resize(ref results.results, 2);
+                    results.results[1] = new QuizDuelResult { slot = 1, nickname = "상대", max_points = 10, earned_points = 4 };
+                    InstallSeatedOpponent();
                     Apply(results);
                     step++; changed = Time.time; return;
                 }
                 if (step == 7)
                 {
+                    var stage = GameObject.Find("Quiz result stage");
+                    if (Time.time - changed < 4)
+                    {
+                        Check(stage && stage.transform.Find("Student character") && stage.transform.Find("Lobby participant"), "Both dressed avatars must appear at the board");
+                        Check(!board.GetComponentsInChildren<UnityEngine.UI.Text>().Any(t => t.text == "대전 결과"),
+                            "Review appeared before the ceremony finished");
+                        var anchors = new System.Collections.Generic.List<string>();
+                        Action<Vector2, string, int> collect = (point, name, level) => {
+                            Check(point.x > 0 && point.x < Screen.width && point.y > 0 && point.y < Screen.height,
+                                "Finale nameplate is outside the camera");
+                            anchors.Add(name + level);
+                        };
+                        typeof(QuizRoom).GetMethod("DrawFinaleNames", BindingFlags.Instance | BindingFlags.NonPublic)
+                            .Invoke(room, new object[] { collect });
+                        Check(anchors.Contains("퀴즈검사2") && anchors.Contains("상대3"), "Finale name or level missing");
+                        Apply(room.Match);
+                        return;
+                    }
+                    if (stage) return;
                     var labels = board.GetComponentsInChildren<UnityEngine.UI.Text>().Select(t => t.text).ToArray();
                     Check(labels.Any(t => t.Contains("경기 XP 61")) &&
                         labels.Any(t => t.Contains("41.25%") && t.Contains("15.0초") && t.Contains("+11 XP")),
@@ -166,6 +193,27 @@ namespace CampusCommons.Quiz.Editor
             }
             catch(Exception ex) { Debug.LogException(ex); Finish(1); }
         }
+        static void InstallSeatedOpponent()
+        {
+            var lobby = UnityEngine.Object.FindAnyObjectByType<CampusCommons.Multiplayer.LibraryLobby>();
+            var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var avatars = lobby.GetType().GetField("avatars", flags).GetValue(lobby);
+            avatars.GetType().GetMethod("Bind").Invoke(avatars, new object[] { player });
+            var peerType = avatars.GetType().Assembly.GetType("CampusCommons.Multiplayer.LobbyPeer");
+            var peer = JsonUtility.FromJson("{\"id\":\"other\",\"nickname\":\"상대\",\"level\":3,\"pose\":{\"motion\":\"idle\"}}", peerType);
+            var pos = GameObject.Find("Quiz Seat 02").transform.position - Vector3.up * .72f;
+            var pose = peerType.GetField("pose").GetValue(peer);
+            pose.GetType().GetField("x").SetValue(pose, pos.x);
+            pose.GetType().GetField("y").SetValue(pose, pos.y);
+            pose.GetType().GetField("z").SetValue(pose, pos.z);
+            peerType.GetField("appearance").SetValue(peer, new CampusCommons.Multiplayer.LobbyAppearance {
+                body = 1, items = new[] { "Blouse", "Pants", "Flats", "", "" }, colors = new[] { 1, 1, 0, 0, 0 }
+            });
+            var peers = Array.CreateInstance(peerType, 1);
+            peers.SetValue(peer, 0);
+            avatars.GetType().GetMethod("Apply").Invoke(avatars, new object[] { "self", peers });
+        }
+
         static void CheckWaitingBoard(string reason)
         {
             Check(!room.BlocksMovement && board.enabled && chair.occupant == player &&

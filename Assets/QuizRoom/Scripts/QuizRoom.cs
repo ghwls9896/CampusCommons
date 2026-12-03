@@ -42,6 +42,11 @@ namespace CampusCommons.Quiz
         readonly System.Collections.Generic.List<Selectable> actions = new System.Collections.Generic.List<Selectable>();
         string draft = "";
         QuizTheme theme;
+        QuizFinale finale;
+        bool finalePlayed, restoreFirstPerson;
+        CampusCommons.Multiplayer.LibraryLobby lobby;
+        internal bool DrawFinaleNames(Action<Vector2, string, int> draw) =>
+            finale != null && finale.DrawNames(boardCamera, draw);
         bool useRange;
         CancellationTokenSource picker;
         string startPage = "1", endPage = "1", directory;
@@ -87,12 +92,63 @@ namespace CampusCommons.Quiz
                     previousCameraPosition = boardCamera.transform.position;
                     previousCameraRotation = boardCamera.transform.rotation;
                 }
+                if (UpdateFinale())
+                {
+                    framed = true;
+                    theme.SetInteraction(false);
+                    return;
+                }
                 theme.Frame(boardCamera);
                 framed = true;
             }
             else RestoreBoardView();
             theme.SetInteraction(showMatch && !player.IsExitConfirmOpen && !AccountGate.LobbyOverlayOwnsInput);
             RefreshBoard();
+        }
+
+        bool UpdateFinale()
+        {
+            if (finalePlayed || (state.phase != "grading" && state.phase != "results")) return false;
+            if (finale == null)
+            {
+                finale = new QuizFinale();
+                if (player.IsFirstPerson)
+                {
+                    restoreFirstPerson = true;
+                    player.SetFirstPerson(false);
+                    // Let the outfit and cosmetic components update their third-person visibility.
+                    if (state.phase == "results") theme.ShowWriting(false);
+                    return state.phase == "results";
+                }
+            }
+            if (!lobby) lobby = FindAnyObjectByType<CampusCommons.Multiplayer.LibraryLobby>();
+            foreach (var participant in state.players)
+            {
+                int slot = participant.slot;
+                if (slot < 0 || slot >= chairs.Length || finale.HasActor(slot)) continue;
+                Transform source = slot == state.self_slot ? player.transform.Find("Student character") :
+                    lobby && chairs[slot] ? lobby.QuizSeatVisual(chairs[slot].transform.position, participant.nickname) : null;
+                if (source) finale.Capture(slot, source, participant);
+            }
+            if (state.phase != "results") return false;
+            if (finale.Present(state, theme.BoardCenter, boardCamera))
+            {
+                theme.ShowWriting(false);
+                return true;
+            }
+            finalePlayed = true;
+            ClearFinale();
+            boardDirty = true;
+            return false;
+        }
+
+        void ClearFinale()
+        {
+            finale?.Dispose();
+            finale = null;
+            if (restoreFirstPerson && player) player.SetFirstPerson(true);
+            restoreFirstPerson = false;
+            theme?.ShowWriting(true);
         }
 
         void UpdateVisit()
@@ -188,6 +244,11 @@ namespace CampusCommons.Quiz
         void Apply(QuizDuelState latest)
         {
             bool newRound = state == null || latest.round_id != state.round_id;
+            if (newRound || (latest.phase != "results" && latest.phase != "grading" && finale != null))
+            {
+                ClearFinale();
+                finalePlayed = false;
+            }
             if (newRound || latest.phase != state.phase || latest.question?.level != state.question?.level)
             {
                 savedChoice = selected = -1; savedText = draft = "";
@@ -235,6 +296,8 @@ namespace CampusCommons.Quiz
 
         void EndVisit()
         {
+            ClearFinale();
+            finalePlayed = false;
             CancelPicker();
             var leaving = ticket;
             ticket = accountId = null;
@@ -415,6 +478,8 @@ namespace CampusCommons.Quiz
 
         void OnGUI()
         {
+            if (finale != null && !player.IsExitConfirmOpen && !AccountGate.LobbyOverlayOwnsInput)
+                finale.DrawBanner();
             if (!InRoom || !player.isActiveAndEnabled || BlocksMovement || player.IsExitConfirmOpen ||
                 AccountGate.LobbyOverlayOwnsInput || chairs == null) return;
             if (!IsSeated)

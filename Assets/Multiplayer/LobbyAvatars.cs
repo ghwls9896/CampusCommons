@@ -124,6 +124,13 @@ namespace CampusCommons.Multiplayer
             return remotes.Count;
         }
 
+        internal Transform SeatedVisual(Vector3 seat, string nickname)
+        {
+            foreach (var remote in remotes.Values)
+                if (remote.MatchesSeat(seat, nickname)) return remote.VisualRoot;
+            return null;
+        }
+
         public void Tick()
         {
             float blend = 1f - Mathf.Exp(-16f * Time.unscaledDeltaTime);
@@ -169,6 +176,10 @@ namespace CampusCommons.Multiplayer
             Transform head;
             public string Nickname { get; private set; }
             public int Level { get; private set; }
+            internal Transform VisualRoot => root;
+            internal bool MatchesSeat(Vector3 seat, string nickname) =>
+                Nickname == nickname && (target + Vector3.up * .72f - seat).sqrMagnitude < .09f;
+
             public Vector3 NameAnchor => head ? head.position + Vector3.up * .29f : root.position + Vector3.up * 1.89f;
 
             public RemoteAvatar(Transform localVisual, GameObject prefab, LobbyPeer peer, bool sitting)
