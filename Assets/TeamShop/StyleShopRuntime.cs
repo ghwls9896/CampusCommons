@@ -465,6 +465,37 @@ namespace CampusCommons.TeamShop
             { feedback = "현재 성별과 호환되지 않는 의상입니다."; return false; }
             ClothingItem oldItem = avatar.GetClothingItemFromSlot(slot);
             int oldVariation = avatar.GetClothingItemVariationIndex(slot);
+
+            // Hats and glasses have no mandatory starter garment. When the
+            // currently equipped accessory is clicked again, remove it rather
+            // than searching for a replacement base item.
+            if (slot == SlotType.Hat || slot == SlotType.Glasses)
+            {
+                bool removeAccessory = oldItem != null &&
+                    string.Equals(oldItem.Name, selected.Name, StringComparison.Ordinal);
+                try
+                {
+                    ApplyClothing(avatar, slot, removeAccessory ? null : selected, 0);
+                    if (!customizer.TrySaveShopAppearance())
+                    {
+                        ApplyClothing(avatar, slot, oldItem, oldVariation);
+                        feedback = "계정 외형 저장을 준비하지 못했습니다. 다시 시도하세요.";
+                        return false;
+                    }
+                    feedback = item.Name + (removeAccessory ? " 장착 해제" : " 장착 완료") +
+                        " (외형 저장 요청)";
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    try { ApplyClothing(avatar, slot, oldItem, oldVariation); }
+                    catch (Exception) { /* Keep the original error. */ }
+                    Debug.LogException(e);
+                    feedback = "액세서리 적용 실패. Console을 확인하세요.";
+                    return false;
+                }
+            }
+
             int index = (int)item.Category;
             if (index < 0 || index >= baseClothes.Length) return false;
 
