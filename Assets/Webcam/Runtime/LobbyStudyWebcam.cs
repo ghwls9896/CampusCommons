@@ -17,18 +17,24 @@ namespace CampusCommons.Webcam
         Seat[] seats=Array.Empty<Seat>(); Player player; Seat activeSeat;
         LocalStudyProcess local; WebCamTexture cameraTexture; UnityWebRequest request;
         DesktopStudyStatus desktopStatus;
-        const string ScreenConsentKey = "CampusCommons.Study.WholeMonitorConsent.v1";
-        UnityWebRequest screenPermissionRequest;
-        bool screenSupported, screenEnabled;
-        string screenPermissionNotice;
-        bool openingPreview, startWhenReady; bool focused=true; string message="", failure; float scanAt;
+        bool openingPreview, focused = true;
+        string message = "", failure;
+        float scanAt;
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+        const string ScreenRequestKey = "CampusCommons.Study.ScreenPrompt.v1";
+        const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)]
+        static extern byte CGPreflightScreenCaptureAccess();
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)]
+        static extern byte CGRequestScreenCaptureAccess();
+#endif
         GUIStyle timerText, noticeText, button;
         public bool IsAvailable {get;private set;}
         public bool IsRunning=>session.Running;
         public bool PreviewReady=>cameraTexture && cameraTexture.isPlaying && cameraTexture.width>16;
         public string Status=>failure ?? (message.Length>0?message:session.Label);
         internal bool ShowsSeatHud => IsAvailable && !AccountGate.LobbyOverlayOwnsInput;
-        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !startWhenReady && StudyRuntimeBootstrap.Ready;
+        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !openingPreview;
 
         internal string StatusFor(Player character) =>
             IsAvailable && IsRunning && character && character == player ? Status : null;
@@ -44,6 +50,9 @@ namespace CampusCommons.Webcam
         void Awake()
         {
             Instance = this;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            Debug.Log("STUDY_SCREEN_PREFLIGHT granted=" + (CGPreflightScreenCaptureAccess() != 0));
+#endif
             Application.runInBackground=true;focused=Application.isFocused;SceneManager.sceneLoaded+=SceneLoaded;Scan();
         }
         void SceneLoaded(Scene scene,LoadSceneMode mode){StopStudy();Scan();}
@@ -61,8 +70,7 @@ namespace CampusCommons.Webcam
                 StopStudy();activeSeat=seated;
             }
             IsAvailable=seated;
-            if (IsAvailable && focused && !cameraTexture && !openingPreview && failure == null)
-                OpenPreview();
+            if (CanStartFromSeat && failure == null) StartFromSeat();
             if(IsAvailable && focused && !AccountGate.LobbyOverlayOwnsInput && Input.GetKeyDown(KeyCode.F8))ToggleStudy();
             desktopStatus?.Show(Status);
         }
@@ -70,25 +78,19 @@ namespace CampusCommons.Webcam
         {
             if(IsAvailable && focused){Cursor.lockState=CursorLockMode.None;Cursor.visible=true;}
         }
-        public void ToggleStudy(){if(IsRunning)EndStudy();else StartFromSeat();}
+        public void ToggleStudy()
+        {
+            if (IsRunning || openingPreview) EndStudy();
+            else { StopStudy(); StartFromSeat(); }
+        }
         void StartFromSeat()
         {
             if (!CanStartFromSeat) return;
-            if (openingPreview || !PreviewReady)
-            {
-                startWhenReady = true;
-                if (!openingPreview) OpenPreview();
-                return;
-            }
-            StartStudy();
-        }
-
-        void OpenPreview()
-        {
             openingPreview = true;
             failure = null;
             StartCoroutine(PreparePreview());
         }
+
         public void StartStudy() => BeginStudy(focused);
 
         void BeginStudy(bool requestedWhileFocused)
@@ -121,15 +123,7 @@ namespace CampusCommons.Webcam
             session.Stop();StudyRecordService.Instance?.Finish();StopAllCoroutines();
             desktopStatus?.Dispose();
             desktopStatus = null;
-            if (screenPermissionRequest != null)
-            {
-                screenPermissionRequest.Abort();
-                screenPermissionRequest.Dispose();
-                screenPermissionRequest = null;
-            }
-            screenSupported = screenEnabled = false;
-            screenPermissionNotice = null;
-            openingPreview = startWhenReady = false;
+            openingPreview = false;
             if(request!=null){request.Abort();request.Dispose();request=null;}
             if(cameraTexture){cameraTexture.Stop();Destroy(cameraTexture);cameraTexture=null;}
             encoder.Dispose();
@@ -139,7 +133,10 @@ namespace CampusCommons.Webcam
         IEnumerator PreparePreview()
         {
             message="카메라 권한 확인 중";
-            yield return Application.RequestUserAuthorization(UserAuthorization.WebCam);
+            // Let Update finish the seat transition before opening any device.
+            yield return null;
+            if (!Application.HasUserAuthorization(UserAuthorization.WebCam))
+                yield return Application.RequestUserAuthorization(UserAuthorization.WebCam);
             if(!Application.HasUserAuthorization(UserAuthorization.WebCam)){Fail("카메라 권한이 필요합니다. 시스템 설정에서 허용해 주세요.");yield break;}
             if(WebCamTexture.devices.Length==0){Fail("사용할 수 있는 카메라가 없습니다.");yield break;}
             try{cameraTexture=new WebCamTexture(WebCamTexture.devices[0].name,1280,720,15);cameraTexture.Play();}
@@ -149,18 +146,34 @@ namespace CampusCommons.Webcam
                 if(Time.realtimeSinceStartup>deadline){Fail("카메라 영상을 받지 못했습니다.");yield break;}
                 yield return null;
             }
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            // Request in the signed game. The capture helper only checks access.
+            if (CGPreflightScreenCaptureAccess() == 0 && PlayerPrefs.GetInt(ScreenRequestKey) == 0)
+            {
+                PlayerPrefs.SetInt(ScreenRequestKey, 1);
+                PlayerPrefs.Save();
+                CGRequestScreenCaptureAccess();
+            }
+#endif
+            while (!StudyRuntimeBootstrap.Ready)
+            {
+                var runtime = StudyRuntimeBootstrap.Instance;
+                if (!runtime || runtime.Failed)
+                {
+                    Fail(runtime ? runtime.Status : "공부 인식을 준비할 수 없습니다.");
+                    yield break;
+                }
+                message = runtime.Status;
+                yield return null;
+            }
             openingPreview = false;
             message = "";
-            // The user already pressed Start. The OS permission sheet can temporarily take focus.
-            if (startWhenReady)
-            {
-                startWhenReady = false;
-                BeginStudy(true);
-            }
+            // Seating began in focus. An OS sheet or switching apps may have taken focus.
+            BeginStudy(true);
         }
         IEnumerator Run(int epoch)
         {
-            try{local=new LocalStudyProcess();local.Start(PlayerPrefs.GetInt(ScreenConsentKey) == 1, desktopStatus?.ProcessId ?? 0);}
+            try{local=new LocalStudyProcess();local.Start(true, desktopStatus?.ProcessId ?? 0);}
             catch(Exception e){Fail(e is System.IO.FileNotFoundException?e.Message:"로컬 모델을 실행하지 못했습니다. 설치 상태를 확인해 주세요.");yield break;}
             float deadline=Time.realtimeSinceStartup+90;
             bool ready=false;
@@ -182,10 +195,7 @@ namespace CampusCommons.Webcam
                             yield break;
                         }
                         if (ready)
-                        {
-                            screenSupported = config.screen_capture;
-                            screenEnabled = config.screen_enabled;
-                        }
+                            Debug.Log("STUDY_AUTO_START screenReady=" + config.screen_enabled);
                     }
                     catch(Exception){ready=false;}
                 }
@@ -231,7 +241,7 @@ namespace CampusCommons.Webcam
                 if (!ApplyFrame(reply, captured, epoch))
                 {
                     Debug.LogWarning("Study frame rejected (HTTP " + responseCode + ").");
-                    Fail("분석 응답을 읽지 못했습니다. 시작을 눌러 다시 시도해 주세요.");
+                    Fail("분석 응답을 읽지 못했습니다. 재시도를 눌러 주세요.");
                     yield break;
                 }
                 float wait=1-(Time.realtimeSinceStartup-began);
@@ -256,7 +266,7 @@ namespace CampusCommons.Webcam
                 {
                     case "camera_unreadable": message = "카메라 영상 확인 필요"; break;
                     case "screen_unsupported": message = "화면 캡처를 사용할 수 없음"; break;
-                    case "screen_permission": message = "화면 분석 권한 필요"; screenEnabled = false; break;
+                    case "screen_permission": message = "화면 분석 권한 필요"; break;
                     case "screen_no_window": message = "사용 중인 창을 찾는 중"; break;
                     case "screen_model_failed": message = "화면 분석 재시도 중"; break;
                     case "screen_capture_failed": message = "화면 캡처 실패 · 권한 확인"; break;
@@ -287,8 +297,7 @@ namespace CampusCommons.Webcam
             if(Mathf.Abs(sum-1)>.001f||values[index]<max)return null;
             return r.state;
         }
-        [Serializable] class Config{public string mode;public int interval_ms, study_protocol;public bool screen_capture, screen_enabled;}
-        [Serializable] class ScreenPermission { public bool ok, enabled; }
+        [Serializable] class Config{public string mode;public int interval_ms, study_protocol;public bool screen_enabled;}
         [Serializable] class Scores{public float studying,phone,other,away,drowsy;}
         [Serializable] class Decision{public bool ok,observed;public string state,mode,screen,reason;public Scores probabilities;}
         void OnApplicationFocus(bool value){focused=value;}
@@ -320,52 +329,7 @@ namespace CampusCommons.Webcam
             GUI.matrix = Matrix4x4.identity;
             DrawStudyTimers();
             DrawSeatControls();
-            DrawScreenPermission();
             GUI.matrix = matrix;
-        }
-
-        void DrawScreenPermission()
-        {
-            if (!IsRunning || !screenSupported || screenEnabled) return;
-            float width = Mathf.Min(328, Screen.width - 24);
-            var caption = new GUIContent(screenPermissionNotice ?? "컴퓨터 사용 시 활성 창이 있는 모니터 전체를 이 기기에서 분석합니다. 이미지는 저장하지 않습니다.");
-            float height = Mathf.Ceil(noticeText.CalcHeight(caption, width));
-            var panel = new Rect(12, Screen.height - 60 - height, width, height + 48);
-            GUI.Box(panel, GUIContent.none);
-            GUI.Label(new Rect(panel.x, panel.y, width, height), caption, noticeText);
-            var previous = GUI.enabled;
-            GUI.enabled = previous && screenPermissionRequest == null;
-            if (GUI.Button(new Rect(panel.x + 8, panel.y + height, width - 16, 38), "화면 분석 허용", button))
-                StartCoroutine(EnableScreenAnalysis());
-            GUI.enabled = previous;
-        }
-
-        IEnumerator EnableScreenAnalysis()
-        {
-            screenPermissionNotice = "화면 기록 권한 확인 중";
-            screenPermissionRequest = new UnityWebRequest(local.Origin + "/api/study/permission", "POST");
-            screenPermissionRequest.downloadHandler = new DownloadHandlerBuffer();
-            screenPermissionRequest.timeout = 20;
-            screenPermissionRequest.SetRequestHeader("Origin", local.Origin);
-            screenPermissionRequest.SetRequestHeader("X-Session-Token", local.Token);
-            yield return screenPermissionRequest.SendWebRequest();
-            if (screenPermissionRequest.result == UnityWebRequest.Result.Success)
-            {
-                try
-                {
-                    var permission = JsonUtility.FromJson<ScreenPermission>(screenPermissionRequest.downloadHandler.text);
-                    screenEnabled = permission != null && permission.ok && permission.enabled;
-                }
-                catch (ArgumentException) { screenEnabled = false; }
-            }
-            screenPermissionRequest.Dispose();
-            screenPermissionRequest = null;
-            if (screenEnabled)
-            {
-                PlayerPrefs.SetInt(ScreenConsentKey, 1);
-                PlayerPrefs.Save();
-            }
-            else screenPermissionNotice = "시스템 설정에서 화면 기록을 허용한 뒤 다시 시도해 주세요.";
         }
 
         void DrawStudyTimers()
@@ -383,7 +347,9 @@ namespace CampusCommons.Webcam
             GUI.Box(rect, GUIContent.none);
             GUI.Label(rect, content, timerText);
 
-            string notice = failure ?? (openingPreview ? message : player && player.IsFirstPerson ? StatusFor(player) : null);
+            string notice = failure ?? (openingPreview ? "웹캠 · 활성 모니터 전체 자동 분석\n" + message : player && player.IsFirstPerson ? StatusFor(player) : null);
+            if (message == "화면 분석 권한 필요")
+                notice = "시스템 설정에서 화면 기록을 허용해 주세요. 이미 켜져 있으면 CampusCommons를 다시 열어 주세요.";
             if (notice == null) return;
             content.text = notice;
             width = Mathf.Min(460, space);
@@ -404,12 +370,17 @@ namespace CampusCommons.Webcam
             GUI.DrawTexture(preview, Texture2D.blackTexture);
             if (PreviewReady) DrawPreview(preview);
 
-            float buttonWidth = (width - gap) / 2;
-            bool enabled = GUI.enabled;
-            GUI.enabled = enabled && CanStartFromSeat;
-            if (GUI.Button(new Rect(x, buttonY, buttonWidth, buttonHeight), "시작", button)) StartFromSeat();
-            GUI.enabled = enabled;
-            if (GUI.Button(new Rect(x + buttonWidth + gap, buttonY, buttonWidth, buttonHeight), "일어나기", button))
+            if (failure != null)
+            {
+                width = (width - gap) / 2;
+                if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "재시도", button))
+                {
+                    StopStudy();
+                    StartFromSeat();
+                }
+                x += width + gap;
+            }
+            if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "일어나기", button))
                 EndStudy();
         }
 

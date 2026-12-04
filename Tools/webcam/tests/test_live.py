@@ -52,9 +52,6 @@ class LiveTests(unittest.TestCase):
             def permitted(self):
                 return self.allowed
 
-            def request_permission(self):
-                return self.allowed
-
             def active(self):
                 return self.active_window
 
@@ -73,7 +70,7 @@ class LiveTests(unittest.TestCase):
 
         with running(live.Handler) as (server, endpoint):
             desktop = Desktop()
-            live.configure(server, Camera(), 'Fixture', unity=True, desktop=desktop)
+            live.configure(server, Camera(), 'Fixture', unity=True, desktop=desktop, auto_screen=True)
             with server.screen:
                 def post(path, data=b'', content_type='application/json', token=server.token):
                     request = Request(endpoint + path, data=data, headers={
@@ -90,9 +87,9 @@ class LiveTests(unittest.TestCase):
                 self.assertFalse(post('/api/study/permission')['enabled'])
                 self.assertFalse(post('/api/study-frame', camera, 'image/jpeg')['observed'])
                 desktop.allowed = True
-                self.assertTrue(post('/api/study/permission')['enabled'])
                 self.assertFalse(post('/api/study-frame', camera, 'image/jpeg')['observed'])
                 server.screen.pending.result(2)
+                self.assertTrue(server.screen.enabled)
                 combined = post('/api/study-frame', camera, 'image/jpeg')
                 self.assertEqual(combined['state'], 'studying')
                 self.assertEqual(set(combined['probabilities']), {'studying', 'phone', 'other', 'away', 'drowsy'})

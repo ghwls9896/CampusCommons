@@ -8,14 +8,14 @@ namespace CampusCommons.Webcam
         public bool CameraStalled(float now)=>Running && now-lastFrame>5;
         public bool Running { get; private set; }
         public int Epoch { get; private set; }
-        public string Label { get; private set; } = "시작을 눌러 주세요";
+        public string Label { get; private set; } = "착석 대기 중";
         public bool Begin(bool seated, bool focused)
         {
             if (!seated || !focused || Running) return false;
             Epoch++; Running=true; Label="준비 중"; return true;
         }
         public void Observe(bool seated,bool focused) { if (!seated) Stop(); }
-        public void Stop() { if(Running) Epoch++; Running=false; Label="시작을 눌러 주세요"; }
+        public void Stop() { if(Running) Epoch++; Running=false; Label="착석 대기 중"; }
         public bool Apply(int epoch,string state)
         {
             var label=LabelFor(state);

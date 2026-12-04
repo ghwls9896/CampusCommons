@@ -7,6 +7,7 @@
   "scope": [
     "Assets/Webcam/",
     "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
+    "Assets/IntegrationAudit/Editor/LocalIntegrationAudit.cs",
     "Tools/webcam/",
     "Tools/study/StudyTests.cs",
     "Tools/distribution/prepare_runtime.py",
