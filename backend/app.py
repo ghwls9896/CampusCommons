@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from duel import duel_router
-from hosted_quiz import HostedQuiz, OregonQuiz
+from hosted_quiz import HostedQuiz
+from cloudflare_quiz import CloudflareQuiz
 from lobby import lobby_router
 from quiz import (QuizError, generate_quiz, grade_answers, pdf_page_count,
                   select_pdf_range, MAX_SELECTED_PAGES, GradingRequest, validate_grades)
@@ -38,7 +39,7 @@ class Settings:
 
 def create_app(settings: Settings | None = None, generator=generate_quiz, grader=grade_answers,
                *, lobby_account_transport: httpx.AsyncBaseTransport | None = None,
-               hosted_quiz: HostedQuiz | None = None) -> FastAPI:
+               hosted_quiz: HostedQuiz | CloudflareQuiz | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None)
     api.include_router(lobby_router(lobby_account_transport))
@@ -56,7 +57,7 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
         return {'status': 'ok'}
 
     def authorize(request: Request, content_type: str):
-        if not settings.api_key or not settings.access_token:
+        if (not hosted_quiz and not settings.api_key) or not settings.access_token:
             raise QuizError('server_configuration', '관리자가 서버의 API 키와 참가 코드를 설정해야 합니다.', 503)
         if not hmac.compare_digest(request.headers.get('x-quiz-token', '').encode(), settings.access_token.encode()):
             raise QuizError('unauthorized', '참가 코드가 맞지 않습니다. 연결 설정을 확인해 주세요.', 401)
@@ -161,6 +162,6 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
     api.include_router(duel_router(settings, lobby_account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz))
     return api
 
-# Only the public gateway has this credential. The Oregon worker calls Gemini directly.
-app = create_app(hosted_quiz=OregonQuiz(os.environ['QUIZ_OREGON_TOKEN'])
-                 if 'QUIZ_OREGON_TOKEN' in os.environ else None)
+# Production always uses the dedicated Worker. Missing credentials fail closed.
+app = create_app(hosted_quiz=CloudflareQuiz(os.getenv('QUIZ_WORKER_URL', ''),
+                                           os.getenv('QUIZ_WORKER_TOKEN', '')))

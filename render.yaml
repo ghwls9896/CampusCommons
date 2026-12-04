@@ -10,11 +10,11 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.14.2
-      - key: GEMINI_API_KEY
+      - key: QUIZ_WORKER_TOKEN
         sync: false
       - key: QUIZ_ACCESS_TOKEN
         generateValue: true
-      - key: GEMINI_MODEL
-        value: gemini-3.5-flash-lite
+      - key: QUIZ_WORKER_URL
+        sync: false
       - key: DAILY_GENERATION_LIMIT
         value: 30

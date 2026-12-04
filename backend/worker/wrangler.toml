@@ -1,0 +1,16 @@
+name = "campuscommons-quiz-ai"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[ai]
+binding = "AI"
+
+[[durable_objects.bindings]]
+name = "BUDGET"
+class_name = "QuizBudget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["QuizBudget"]

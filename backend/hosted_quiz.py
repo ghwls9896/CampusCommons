@@ -44,7 +44,7 @@ class HostedQuiz:
         messages = {
             'busy': '퀴즈 서버가 다른 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.',
             'daily_limit': '오늘 퀴즈 서버의 AI 사용 한도에 도달했습니다.',
-            'quota_exceeded': 'Gemini 사용 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.',
+            'quota_exceeded': 'AI 무료 사용 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.',
             'insufficient_material': '세 단계 문제를 만들 수 있는 학습 내용이 있는 PDF를 선택해 주세요.',
             'unauthorized': '퀴즈 서버 연결 설정을 확인해 주세요.',
             'provider_payload_too_large': 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.',
@@ -81,7 +81,3 @@ class HostedQuiz:
         payload = {'answers': [answer.model_dump() for answer in answers]}
         response = await self._post(client, '/v1/quizzes/grade', json=payload, timeout=120)
         return validate_grades(response, answers)
-
-
-class OregonQuiz(HostedQuiz):
-    ORIGIN = 'https://campuscommons-quiz-oregon.onrender.com'
