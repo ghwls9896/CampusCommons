@@ -1,4 +1,4 @@
-"""Use the project's existing Render quiz service for a loopback match."""
+"""Authenticated calls to the project's fixed quiz service endpoints."""
 import httpx
 
 from quiz import AnswerSubmission, QuizError, validate_grades, validate_quiz
@@ -81,3 +81,7 @@ class HostedQuiz:
         payload = {'answers': [answer.model_dump() for answer in answers]}
         response = await self._post(client, '/v1/quizzes/grade', json=payload, timeout=120)
         return validate_grades(response, answers)
+
+
+class OregonQuiz(HostedQuiz):
+    ORIGIN = 'https://campuscommons-quiz-oregon.onrender.com'

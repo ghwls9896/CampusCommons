@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from duel import duel_router
-from hosted_quiz import HostedQuiz
+from hosted_quiz import HostedQuiz, OregonQuiz
 from lobby import lobby_router
 from quiz import (QuizError, generate_quiz, grade_answers, pdf_page_count,
                   select_pdf_range, MAX_SELECTED_PAGES, GradingRequest, validate_grades)
@@ -114,8 +114,10 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
             use_budget()
             async with httpx.AsyncClient() as client:
                 try:
-                    async with asyncio.timeout(settings.generation_timeout):
-                        if target_level is None:
+                    async with asyncio.timeout(settings.generation_timeout + (90 if hosted_quiz else 0)):
+                        if hosted_quiz:
+                            result = await hosted_quiz.generate(selected, last-first+1, client, target_level)
+                        elif target_level is None:
                             result = await generator(selected, last-first+1, settings.api_key, settings.model, client)
                         else:
                             result = await generator(selected, last-first+1, settings.api_key, settings.model, client, target_level)
@@ -145,8 +147,11 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
                 use_budget()
                 async with httpx.AsyncClient() as client:
                     try:
-                        async with asyncio.timeout(settings.grading_timeout):
-                            result = await grader(answers, settings.api_key, settings.model, client)
+                        async with asyncio.timeout(settings.grading_timeout + (90 if hosted_quiz else 0)):
+                            if hosted_quiz:
+                                result = await hosted_quiz.grade(answers, client)
+                            else:
+                                result = await grader(answers, settings.api_key, settings.model, client)
                     except TimeoutError as exc:
                         raise QuizError('grading_timeout', '채점이 지연되고 있습니다. 결과 화면에서 다시 채점해 주세요.',504) from exc
             return JSONResponse(validate_grades(result, answers), headers={'Cache-Control': 'no-store'})
@@ -156,4 +161,6 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
     api.include_router(duel_router(settings, lobby_account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz))
     return api
 
-app = create_app()
+# Only the public gateway has this credential. The Oregon worker calls Gemini directly.
+app = create_app(hosted_quiz=OregonQuiz(os.environ['QUIZ_OREGON_TOKEN'])
+                 if 'QUIZ_OREGON_TOKEN' in os.environ else None)
