@@ -47,7 +47,12 @@ class HostedQuiz:
             'quota_exceeded': 'Gemini 사용 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.',
             'insufficient_material': '세 단계 문제를 만들 수 있는 학습 내용이 있는 PDF를 선택해 주세요.',
             'unauthorized': '퀴즈 서버 연결 설정을 확인해 주세요.',
+            'provider_payload_too_large': 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.',
+            'provider_invalid_request': 'AI가 요청 형식을 처리하지 못했습니다. 문제가 반복되면 서버 관리자에게 알려 주세요.',
+            'provider_unavailable': 'AI 서비스가 요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.',
             'provider_access': '퀴즈 서버의 AI 사용 권한을 확인해 주세요.',
+            'provider_region': 'Gemini가 서버의 접속 지역을 허용하지 않습니다. 서버 관리자에게 알려 주세요.',
+            'provider_precondition': '서버 관리자가 Gemini 프로젝트의 이용 조건을 확인해야 합니다.',
             'model_unavailable': '퀴즈 서버에 설정된 모델을 사용할 수 없습니다.',
             'server_configuration': '퀴즈 서버의 출제 설정을 확인해 주세요.',
         }

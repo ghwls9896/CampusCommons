@@ -92,7 +92,12 @@ def test_gemini_contract_sends_pdf_and_schema_without_key_in_url():
 
 @pytest.mark.parametrize('status,payload,code', [
     (429, {}, 'quota_exceeded'), (403, {}, 'provider_access'),
-    (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'User location is not supported for the API use.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Gemini API free tier is not available in your country.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Unknown prerequisite'}}, 'provider_precondition'),
+    (400, {'error': {'status': 'INVALID_ARGUMENT', 'details': [{'reason':'API_KEY_INVALID'}]}}, 'provider_access'),
+    (400, {}, 'provider_invalid_request'), (413, {}, 'provider_payload_too_large'),
+    (422, {}, 'provider_invalid_request'), (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
     (200, {'candidates': []}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {'parts': [{'text': '{}'}]}}]}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'not json'}]}}]}, 'invalid_generation'),
