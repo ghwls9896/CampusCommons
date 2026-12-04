@@ -154,7 +154,7 @@ namespace CampusCommons.Webcam
                     yield return null;continue;
                 }
                 session.FrameSeen(Time.realtimeSinceStartup);
-                double captured=Time.realtimeSinceStartupAsDouble;float began=Time.realtimeSinceStartup;byte[] bytes;
+                float began=Time.realtimeSinceStartup;byte[] bytes;
                 try{bytes=WebcamFrameEncoder.Encode(cameraTexture);}
                 catch(Exception){Fail("카메라 프레임을 읽지 못했습니다.");yield break;}
                 request=new UnityWebRequest(local.Origin+"/api/infer","POST");
@@ -162,30 +162,40 @@ namespace CampusCommons.Webcam
                 request.SetRequestHeader("Content-Type","image/jpeg");request.SetRequestHeader("Origin",local.Origin);
                 request.SetRequestHeader("X-Session-Token",local.Token);
                 yield return request.SendWebRequest();
-                string state=null;Decision decision=null;
-                if(request.result==UnityWebRequest.Result.Success){
-                    try{state=DecisionState(request.downloadHandler.text);decision=JsonUtility.FromJson<Decision>(request.downloadHandler.text);}catch(Exception){state=null;}
-                }
+                string json = request.result == UnityWebRequest.Result.Success ? request.downloadHandler.text : null;
                 request.Dispose();request=null;
-                if(state==null){Fail("분석 오류입니다. 다시 시작해 주세요.");yield break;}
-                var records=StudyRecordService.Instance;var scores=decision.probabilities;
-                records.Observe(captured,new double[]{scores.studying,scores.phone,scores.other,scores.away,scores.drowsy});
-                string stable=records.Tracker?.Label;
-                if(stable!=null){if(!session.Apply(epoch,stable))yield break;message="";}
-                else message="분석 중";
-                float wait=1-(Time.realtimeSinceStartup-began);
+                if (!session.Running || epoch != session.Epoch) yield break;
+                if (!ApplyCameraFrame(epoch, Time.realtimeSinceStartupAsDouble, json)) { Fail("분석 오류입니다. 다시 시작해 주세요."); yield break; }
+                // Sample the next fresh frame after inference; never queue camera requests.
+                float wait=.5f-(Time.realtimeSinceStartup-began);
                 if(wait>0)yield return new WaitForSecondsRealtime(wait);
             }
         }
-        public static string DecisionState(string json)
+        bool ApplyCameraFrame(int epoch, double resultAt, string json)
         {
-            var r=JsonUtility.FromJson<Decision>(json);
+            var decision = DecodeDecision(json);
+            if (decision == null || !session.Apply(epoch, decision.state)) return false;
+            // The visible label and the timer switch at the same valid response.
+            message = "";
+            var scores = decision.probabilities;
+            StudyRecordService.Instance.Observe(resultAt,
+                new double[]{scores.studying,scores.phone,scores.other,scores.away,scores.drowsy}, decision.state);
+            return true;
+        }
+
+        public static string DecisionState(string json) => DecodeDecision(json)?.state;
+        static Decision DecodeDecision(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            Decision r;
+            try { r = JsonUtility.FromJson<Decision>(json); }
+            catch (ArgumentException) { return null; }
             if(r==null||!r.ok||r.mode!="fast"||r.probabilities==null||StudySession.LabelFor(r.state)==null)return null;
             var p=r.probabilities;float[] values={p.studying,p.phone,p.other,p.away,p.drowsy};
             float sum=0,max=0;foreach(float v in values){if(float.IsNaN(v)||float.IsInfinity(v)||v<0||v>1)return null;sum+=v;max=Mathf.Max(max,v);}
             int index=Array.IndexOf(new[]{"studying","phone","other","away","drowsy"},r.state);
             if(Mathf.Abs(sum-1)>.001f||values[index]<max)return null;
-            return r.state;
+            return r;
         }
         [Serializable] class Config{public string mode;public int interval_ms;}
         [Serializable] class Scores{public float studying,phone,other,away,drowsy;}

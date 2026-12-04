@@ -18,7 +18,7 @@ PYTHON_VERSION = '3.12.11'
 MACOS_MINIMUM = (15, 0)
 BACKBONE = '4a245fab7757f2d0f82abb4df69fa294847c6f66'
 MODEL = 'ken-jo/QEV-0.8B'
-APP_FILES = ('live.py','qev_backend.py','index.html','app.js','style.css')
+APP_FILES = ('live.py','qev_backend.py','camera_presence.py','index.html','app.js','style.css')
 
 
 def platform_id(system=None, machine=None):
@@ -88,6 +88,14 @@ def copy_models(source,root):
     if data['backbone']['model_id']!=MODEL or data['backbone']['revision']!=BACKBONE:
         raise ValueError('Unexpected cached backbone revision')
     shutil.copytree(source/'model',root/'model',ignore=shutil.ignore_patterns('.cache'),dirs_exist_ok=True,symlinks=False)
+    # A cached QEV install may predate the webcam person detector.
+    import sys
+    sys.path.insert(0, str(SOURCE))
+    try:
+        from camera_presence import install_weights
+        install_weights(root/'model')
+    finally:
+        sys.path.pop(0)
     # Keep only the pinned snapshot, materializing symlinks. No absolute cache links or duplicate blobs.
     rel=Path('models--ken-jo--QEV-0.8B')/'snapshots'/BACKBONE
     src=source/'hf-cache/hub'/rel

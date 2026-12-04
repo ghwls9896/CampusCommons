@@ -22,6 +22,10 @@ namespace CampusCommons.Webcam
             if(!StudyRuntimeBootstrap.Ready)throw new InvalidOperationException("공부 인식을 준비하고 있습니다. 잠시 기다려 주세요.");
             string python=StudyRuntimeBootstrap.PythonPath;
             string script=Path.Combine(root,"app","live.py");
+#if UNITY_EDITOR
+            string source = Path.GetFullPath(Path.Combine(UnityEngine.Application.dataPath, "../Tools/webcam/live.py"));
+            if (!StudyRuntimeBootstrap.Packaged && File.Exists(source)) script = source;
+#endif
             if(!File.Exists(python)||!File.Exists(script))throw new FileNotFoundException("공부 인식 파일이 없습니다. 다시 준비하기를 눌러 주세요.");
             var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
             int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();

@@ -22,6 +22,8 @@ def main():
         raise ValueError('Unexpected native QEV checkpoint identity.')
     snapshot_download(MODEL_ID, revision=backbone['revision'], cache_dir=args.cache_dir,
                       allow_patterns=['*.json', '*.jinja', 'model.safetensors'])
+    from camera_presence import install_weights
+    install_weights(args.model_dir)
     print('QEV-0.8B fast is cached. live.py can now run offline.')
 
 
