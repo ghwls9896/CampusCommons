@@ -36,9 +36,6 @@ class MacDesktop:
     def permitted(self):
         return self.call('permission').get('permitted', False)
 
-    def request_permission(self):
-        return self.call('request', timeout=15).get('permitted', False)
-
     def active(self):
         item = self.call('active').get('window')
         return Window(**item) if item else None
@@ -75,9 +72,6 @@ class WindowsDesktop:
         self.user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
 
     def permitted(self):
-        return True
-
-    def request_permission(self):
         return True
 
     def window(self, hwnd):

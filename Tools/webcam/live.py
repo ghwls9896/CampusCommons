@@ -24,12 +24,13 @@ def configure(server, backend, model_label, *, unity=False, desktop=None, auto_s
     server.busy = threading.Lock()
     server.model_lock = threading.Lock()
     server.unity = unity
+    server.auto_screen = unity and auto_screen
 
     def classify_screen(image, title, words):
         return backend.classify_screen(image, model_lock=server.model_lock, title=title, words=words)
 
     server.screen = ScreenStudy(desktop, classify_screen) if desktop else None
-    if server.screen and auto_screen and desktop.permitted():
+    if server.screen and server.auto_screen and desktop.permitted():
         server.screen.enable()
 
 
@@ -77,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/config':
             return self.send(200, {'interval_ms': 1000, 'mode': getattr(self.server.backend, 'mode', 'fast'),
                                    'device': self.server.backend.device,
-                                   'study_protocol': 5 if self.server.unity else 0,
+                                   'study_protocol': 6 if self.server.unity else 0,
                                    'screen_capture': self.server.screen is not None,
                                    'screen_enabled': bool(self.server.screen and self.server.screen.enabled),
                                    'model': self.server.model_label})
@@ -111,6 +112,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.server.unity:
                 screen = self.server.screen
+                # A grant in System Settings can arrive after the model is ready.
+                # This check is silent. Only the foreground game requests OS permission.
+                if screen and self.server.auto_screen and not screen.enabled and screen.desktop.permitted():
+                    screen.enable()
                 window = screen.active_at_capture() if screen else None
                 with self.server.model_lock:
                     camera = self.server.backend.classify_pose(data)
@@ -139,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if screen is None:
             return self.fail(404, '이 기기에서 화면 분석을 사용할 수 없습니다.')
         try:
-            if screen.desktop.request_permission():
+            if screen.desktop.permitted():
                 screen.enable()
             return self.send(200, {'ok': True, 'enabled': screen.enabled})
         except (OSError, ValueError):

@@ -110,8 +110,6 @@ do {
     switch arguments.dropFirst().first {
     case "permission":
         try output(["permitted": CGPreflightScreenCaptureAccess()])
-    case "request":
-        try output(["permitted": CGRequestScreenCaptureAccess()])
     case "active":
         let foreground = CGPreflightScreenCaptureAccess() ? activeWindow() : nil
         try output(["window": foreground.map { dictionary($0) as Any } ?? NSNull()])

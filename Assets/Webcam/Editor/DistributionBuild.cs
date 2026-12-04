@@ -76,7 +76,7 @@ namespace CampusCommons.Webcam.Editor
             try
             {
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
-                PlayerSettings.iOS.cameraUsageDescription = "공부 좌석에 앉으면 웹캠 미리보기를 켭니다. 시작을 누르면 이 기기에서 공부 상태를 판별합니다. 영상은 저장하지 않습니다.";
+                PlayerSettings.iOS.cameraUsageDescription = "공부 좌석에 앉으면 웹캠과 활성 모니터 전체를 이 기기에서 분석합니다. 일어나면 분석이 종료됩니다. 영상은 저장하지 않습니다.";
                 if (target == BuildTarget.StandaloneOSX) MacMinimum("15.0");
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
                     scenes = new[] { "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity" },
@@ -92,8 +92,14 @@ namespace CampusCommons.Webcam.Editor
             string bundle = "\"" + Path.GetFullPath(app) + "\"";
             RunBundleTool("/usr/bin/plutil", "-lint \"" + Path.GetFullPath(Path.Combine(app, "Contents/Info.plist")) + "\"");
             // The camera description is written after Unity's initial ad-hoc signature.
-            RunBundleTool("/usr/bin/codesign", "--force --sign - " + bundle);
+            const string signingKey = "CampusCommons.MacSigningIdentity";
+            string identity = Environment.GetEnvironmentVariable("CAMPUS_MAC_SIGN_SHA1")
+                ?? EditorPrefs.GetString(signingKey, "-");
+            if (identity != "-" && !System.Text.RegularExpressions.Regex.IsMatch(identity, "^[0-9a-fA-F]{40}$"))
+                throw new BuildFailedException("CAMPUS_MAC_SIGN_SHA1 must be a certificate fingerprint.");
+            RunBundleTool("/usr/bin/codesign", "--force --sign " + identity + " " + bundle);
             RunBundleTool("/usr/bin/codesign", "--verify --deep --strict " + bundle);
+            if (identity != "-") EditorPrefs.SetString(signingKey, identity);
         }
         static void RunBundleTool(string executable, string arguments)
         {

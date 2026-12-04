@@ -188,7 +188,13 @@ public static class LobbyAccountMenuVerification
 
         var statusFor = typeof(LobbyStudyWebcam).GetMethod("StatusFor", Private);
         string Status() => (string)statusFor.Invoke(study, new object[] { player });
-        Check(!study.IsRunning && Status() == null, "Sitting must wait for Start");
+        Check(!study.IsRunning && Status() == null, "Background seating must wait for focus");
+        study.SendMessage("OnApplicationFocus", true);
+        typeof(LobbyStudyWebcam).GetMethod("Update", Private).Invoke(study, null);
+        Check((bool)typeof(LobbyStudyWebcam).GetField("openingPreview", Private).GetValue(study),
+            "Focused seating should start preparing the camera without a button");
+        // Cancel before the first device request. The remainder uses deterministic model replies.
+        study.StopStudy();
 
         var records = StudyRecordService.Instance;
         var session = (StudySession)typeof(LobbyStudyWebcam).GetField("session", Private).GetValue(study);
