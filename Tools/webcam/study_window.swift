@@ -105,9 +105,47 @@ func capture(_ foreground: StudyWindow) async throws {
     try output(["image": jpeg?.base64EncodedString() ?? "", "words": String(words.prefix(4000))])
 }
 
+// Return only foreground presence and positive evidence of open eyes.
+// Missing landmarks (glasses, side view, bent head) do not imply sleep.
+func cameraEvidence() throws {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    guard data.count <= 2 * 1024 * 1024,
+          let bitmap = NSBitmapImageRep(data: data), let image = bitmap.cgImage else {
+        try output([:])
+        return
+    }
+    let people = VNDetectHumanRectanglesRequest()
+    people.upperBodyOnly = true
+    let faces = VNDetectFaceLandmarksRequest()
+    try VNImageRequestHandler(cgImage: image).perform([people, faces])
+    let face = (faces.results ?? []).filter {
+        $0.confidence >= 0.55 && $0.boundingBox.height >= 0.15
+    }.max { $0.boundingBox.height < $1.boundingBox.height }
+    let person = face != nil || (people.results ?? []).contains {
+        $0.confidence >= 0.45 && $0.boundingBox.width * $0.boundingBox.height >= 0.07
+    }
+    func openEye(_ region: VNFaceLandmarkRegion2D?) -> Bool {
+        guard let eye = region, let face = face else { return false }
+        let points = eye.normalizedPoints.map {
+            CGPoint(x: $0.x * face.boundingBox.width * CGFloat(image.width),
+                    y: $0.y * face.boundingBox.height * CGFloat(image.height))
+        }
+        guard let left = points.min(by: { $0.x < $1.x }),
+              let right = points.max(by: { $0.x < $1.x }) else { return false }
+        let dx = right.x - left.x, dy = right.y - left.y
+        guard dx >= 9 else { return false }
+        let offsets = points.map { ($0.y - left.y) * dx - ($0.x - left.x) * dy }
+        return ((offsets.max() ?? 0) - (offsets.min() ?? 0)) / (dx * dx + dy * dy) >= 0.22
+    }
+    let awake = openEye(face?.landmarks?.leftEye) && openEye(face?.landmarks?.rightEye)
+    try output(["person": person, "eyesOpen": awake])
+}
+
 do {
     let arguments = CommandLine.arguments
     switch arguments.dropFirst().first {
+    case "camera":
+        try cameraEvidence()
     case "permission":
         try output(["permitted": CGPreflightScreenCaptureAccess()])
     case "active":

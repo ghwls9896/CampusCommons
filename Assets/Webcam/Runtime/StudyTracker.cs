@@ -88,13 +88,16 @@ namespace CampusCommons.Webcam
                 labelCandidateSince = capturedAt;
             }
             double labelDelay = candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
+            if (candidate != "drowsy" && capturedAt - labelCandidateSince >= labelDelay)
+                Label = candidate;
 
             int raw = 0;
             for (int i = 1; i < scores.Length; i++)
                 if (scores[i] > scores[raw]) raw = i;
             bool cameraActivity = raw == 1 || raw == 3 || raw == 4;
-            if (cameraActivity && (scores[raw] >= .75 ||
+            // Sleep must repeat, and its label must disappear as soon as the evidence changes.
+            if (Label == "drowsy" && raw != 4) Label = null;
+            if (cameraActivity && ((raw != 4 && scores[raw] >= .75) ||
                 (raw == previousCameraActivity && scores[raw] >= .35)))
                 Label = States[raw];
             previousCameraActivity = cameraActivity && scores[raw] >= .35 ? raw : -1;
