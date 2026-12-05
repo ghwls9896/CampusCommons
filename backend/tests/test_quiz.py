@@ -92,7 +92,12 @@ def test_gemini_contract_sends_pdf_and_schema_without_key_in_url():
 
 @pytest.mark.parametrize('status,payload,code', [
     (429, {}, 'quota_exceeded'), (403, {}, 'provider_access'),
-    (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'User location is not supported for the API use.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Gemini API free tier is not available in your country.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Unknown prerequisite'}}, 'provider_precondition'),
+    (400, {'error': {'status': 'INVALID_ARGUMENT', 'details': [{'reason':'API_KEY_INVALID'}]}}, 'provider_access'),
+    (400, {}, 'provider_invalid_request'), (413, {}, 'provider_payload_too_large'),
+    (422, {}, 'provider_invalid_request'), (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
     (200, {'candidates': []}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {'parts': [{'text': '{}'}]}}]}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'not json'}]}}]}, 'invalid_generation'),
@@ -161,25 +166,26 @@ def test_upstream_quota_is_presented_to_the_client():
         assert r.json()['error']['code'] == 'quota_exceeded'
 
 
-def test_concurrent_generation_is_rejected_without_second_provider_call():
+def test_four_generations_run_concurrently_and_the_fifth_is_rejected():
     calls = []
     async def run():
         started, finish = asyncio.Event(), asyncio.Event()
         async def slow(*args):
             calls.append(1)
-            started.set()
+            if len(calls) == 4:
+                started.set()
             await finish.wait()
             return validate_quiz(result(), 3)
         app = create_app(Settings(api_key='secret', access_token='team-code'), slow)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            first = asyncio.create_task(client.post('/v1/quizzes', content=pdf(), headers=HEADERS))
-            await started.wait()
+            jobs = [asyncio.create_task(client.post('/v1/quizzes', content=pdf(), headers=HEADERS)) for _ in range(4)]
+            await asyncio.wait_for(started.wait(), 2)
             second = await client.post('/v1/quizzes', content=pdf(), headers=HEADERS)
             finish.set()
-            assert (await first).status_code == 200
+            assert all(r.status_code == 200 for r in await asyncio.gather(*jobs))
             assert second.status_code == 429
     asyncio.run(run())
-    assert len(calls) == 1
+    assert len(calls) == 4
 
 
 def test_slow_upload_times_out_and_releases_busy_slot():
