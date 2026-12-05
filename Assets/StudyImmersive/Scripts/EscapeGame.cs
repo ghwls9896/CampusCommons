@@ -9,7 +9,7 @@ namespace CampusCommons.StudyImmersive
     /// <summary>Mode selection, school interactions, sheet collection, and return to the lobby.</summary>
     [RequireComponent(typeof(BoxCollider))]
     [UnityEngine.Scripting.APIUpdating.MovedFrom(true, "CampusCommons.StudyImmersive", null, "EscapeModeFlow")]
-    public class EscapeGame : MonoBehaviour
+    public partial class EscapeGame : MonoBehaviour
     {
         public enum Mode { Easy, Medium, Hard, TimeAttack, TimeAttackDark }
         public enum InventoryItem { Empty, Soda, Padlock, ExcuseNote }
@@ -209,9 +209,12 @@ namespace CampusCommons.StudyImmersive
         public bool ChooseMode(Mode mode)
         {
             if(!selecting || exitConfirm || !player || !body || !view)return false;
+            if (pending != null) return false;
+            if (mode == Mode.TimeAttack || mode == Mode.TimeAttackDark) ClearPreparation();
+            else if (!Ready(mode)) return false;
             ResetRoundState();
             currentMode = mode;
-            target = mode == Mode.Easy ? 5 : mode == Mode.Medium ? 7 : mode == Mode.Hard ? 7 : 5;
+            target = SheetCount(mode);
             ClearNotebooks();
             doors = FindObjectsByType<Door>();
             ResetSchoolDoors();
@@ -421,7 +424,7 @@ namespace CampusCommons.StudyImmersive
             if (!running || IsEnded || IsAnswering || exitConfirm || !item || !item.activeSelf || !notebooks.Contains(item))
                 return false;
             activeSheet = item;
-            quizQuestions = CodeQuestions.RandomThree();
+            quizQuestions = IsTimeAttack ? CodeQuestions.RandomThree() : OpenPdfSheet();
             quizIndex = 0;
             quizFeedback = false;
             quizOpen = true;
@@ -557,6 +560,7 @@ namespace CampusCommons.StudyImmersive
         public void ExitToLobby()
         {
             if (!selecting && !running) return;
+            ClearPreparation();
             if (running && IsTimeAttack) SaveTimeAttackRecord();
             if (caught && view && jumpCameraFov > 0) view.fieldOfView = jumpCameraFov;
             selecting = false;
@@ -677,15 +681,7 @@ namespace CampusCommons.StudyImmersive
             }
             if(selecting)
             {
-                Panel(new Rect(305,112,670,490));GUI.Label(new Rect(335,136,610,45),L("탈출방 모드 선택","ESCAPE ROOM"),title);
-                GUI.Label(new Rect(335,183,610,48),L("문제지를 찾아 코딩 문제를 풀고 탈출하세요.","Find the sheets, answer coding questions, and escape."),text);
-                if(GUI.Button(new Rect(325,245,195,82),L("쉬움\n문제지 5개","EASY\n5 sheets"),choice))ChooseMode(Mode.Easy);
-                if(GUI.Button(new Rect(542,245,195,82),L("보통\n문제지 7개","MEDIUM\n7 sheets"),choice))ChooseMode(Mode.Medium);
-                if(GUI.Button(new Rect(759,245,195,82),L("어려움\n어둠 / 7개","HARD\nDARK / 7 sheets"),choice))ChooseMode(Mode.Hard);
-                if(GUI.Button(new Rect(390,350,235,82),L("밝은 타임어택\n무제한 / 기록 도전","BRIGHT TIME ATTACK\nNo limit / score"),choice))ChooseMode(Mode.TimeAttack);
-                if(GUI.Button(new Rect(655,350,235,82),L("어두운 타임어택\n무제한 / 손전등","DARK TIME ATTACK\nNo limit / flashlight"),choice))ChooseMode(Mode.TimeAttackDark);
-                GUI.Label(new Rect(335,450,610,62),L("타임어택: 시작부터 플레이어와 모든 NPC가 점점 빨라집니다.\n몬스터: 첫 오답 10초 후 플레이어를 쫓아옵니다.","TIME ATTACK: You and all NPCs gradually speed up from the start.\nMONSTER: Chases you 10 seconds after your first wrong answer."),text);
-                GUI.Label(new Rect(335,530,610,60),L("WASD: 이동  |  F: 손전등  |  클릭/E: 상호작용\nESC: 라운지로 돌아가기","WASD: move  |  F: flashlight  |  Click/E: interact\nESC: return to the lounge"),text);
+                DrawPreparation();
             }
             else
             {
@@ -711,14 +707,14 @@ namespace CampusCommons.StudyImmersive
                 else if(IsAnswering)
                 {
                     var q=quizQuestions[quizIndex];Panel(new Rect(270,112,740,500),.97f);
-                    GUI.Label(new Rect(305,132,670,40),L("코딩 문제  ","CODING QUESTION  ")+(quizIndex+1)+" / 3",title);
+                    GUI.Label(new Rect(305,132,670,40),IsTimeAttack ? L("코딩 문제  ","CODING QUESTION  ")+(quizIndex+1)+" / 3" : $"PDF    {found+1} / {target}    ·    p. {prepared.questions[found].source_page}",title);
                     GUI.Label(new Rect(308,185,660,150),q.Prompt,text);
                     if(!quizFeedback)
                     {
                         for(int i=0;i<q.Options.Length;i++)
                         {
                             float x=308+(i%2)*335,y=345+(i/2)*77;
-                            if(GUI.Button(new Rect(x,y,310,61),q.Options[i],choice))SubmitAnswer(i);
+                            if(GUI.Button(new Rect(x,y,310,61),q.Options[i],q.Options[i].Length>24 ? new GUIStyle(choice){fontSize=15} : choice))SubmitAnswer(i);
                         }
                     }
                     else
@@ -726,7 +722,7 @@ namespace CampusCommons.StudyImmersive
                         string result=lastCorrect?L("정답입니다!","Correct!"):L("오답입니다. 몬스터가 빨라졌습니다.","Incorrect. The monster is faster.");
                         GUI.Label(new Rect(310,350,645,32),result,text);
                         if(!lastCorrect)GUI.Label(new Rect(310,389,645,30),L("정답:  ","Correct answer:  ")+q.Options[q.Correct],text);
-                        if(GUI.Button(new Rect(725,485,235,65),quizIndex==2?L("문제지 수집","COLLECT SHEET"):L("다음 문제","NEXT QUESTION"),choice))ContinueQuestion();
+                        if(GUI.Button(new Rect(725,485,235,65),quizIndex==quizQuestions.Length-1?L("문제지 수집","COLLECT SHEET"):L("다음 문제","NEXT QUESTION"),choice))ContinueQuestion();
                     }
                 }
                 else
