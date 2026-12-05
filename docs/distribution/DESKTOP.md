@@ -7,7 +7,8 @@
 - macOS: **15.0 이상, Apple Silicon(ARM64)**, Windows: Intel/AMD 64비트(x64).
 - 첫 실행에 게임에 동봉된 Python 3.12.11·QEV 모델·라이브러리를 사용자 전용 폴더에 자동 준비합니다. 시스템 Python, PATH, 관리자 권한, pip 명령은 필요 없습니다. Mac 패키지는 압축 약 1.6 GB, 준비 후 약 2.4 GB이며 게임 파일과 별도로 저장 공간이 필요합니다.
 - 준비 진행률과 실패 시 재시도를 표시합니다. 준비 중에도 로그인·퀴즈 화면을 쓸 수 있습니다. 다음 실행은 준비된 환경을 재사용합니다.
-- 좌석에 앉으면 카메라 미리보기, **시작**을 누르면 로컬 QEV 추론, **종료·일어나기**를 누르면 추론/카메라 종료 및 기립입니다. 운영체제의 카메라 허용은 사용자가 직접 해야 합니다.
+- 공부 좌석에 앉으면 카메라 미리보기가 켜지고 로컬 QEV 판정이 자동으로 시작됩니다. **일어나기**를 누르면 카메라·모델·모니터 우측 상단 표시가 종료됩니다.
+- 운영체제 권한을 확인한 뒤 활성 창에서 현재 화면에 보이는 부분을 확인합니다. macOS는 화면 기록 권한과 ScreenCaptureKit·Vision을 사용합니다. Windows는 Win32의 모니터 좌표와 동봉된 MSS를 사용합니다. 권한과 집계 규칙은 [공부 기록 사용법](../study/RECORDS.md)을 참고하세요.
 - 로그인/회원가입·PDF 퀴즈는 인터넷과 운영 중인 서버가 필요합니다. 모델은 설치 및 실행 시 인터넷이 필요 없습니다. 회원가입 이메일 확인 정책은 현재 서버 설정을 따릅니다.
 - 배포본에는 계정 프로젝트의 공개 `AccountConnection.json`을 포함합니다. 공용 로비와 2인 퀴즈는 고정 서비스 주소로 접속합니다.
 
@@ -16,6 +17,8 @@ Windows 팀원은 [검토·실행 순서](WINDOWS_TEAM.md)를 먼저 확인하�
 ## 배포자 빌드
 
 각 운영체제에서 해당 배포본을 만듭니다. 빌드 PC만 Unity **6000.4.5f1** 및 해당 Standalone Build Support, [uv](https://docs.astral.sh/uv/getting-started/installation/), Git과 인터넷이 필요합니다. 게임에는 빌드 도구가 필요 없습니다.
+
+Mac 빌드 PC는 macOS 15 이상을 지원하는 Apple Swift 도구 모음이 필요합니다. 기존 에디터 개발용 QEV 설치는 `python3.12 Tools/webcam/install_runtime.py --app-only`로 앱과 캡처 도구를 갱신할 수 있습니다.
 
 1. 통합 소스를 받습니다. 필요한 씬/팀 에셋도 포함되어 있어야 합니다.
 2. `Assets/Account/Resources/AccountConnection.json`의 공개 계정 설정을 확인합니다. 깨끗한 체크아웃에서 그대로 2인 퀴즈 클라이언트를 빌드할 수 있습니다. Gemini API 키는 서버에서 관리합니다.
@@ -57,3 +60,5 @@ Intel Mac 및 Windows ARM은 현재 지원 대상으로 검증하지 않았습�
 workflow가 main에 통합된 뒤 Actions → Windows study runtime → Run workflow로 실행합니다. 산출물은 런타임 패키지이며 게임 실행 파일 자체가 아닙니다. `manifest.json`과 `payload.zip`을 `Assets/StreamingAssets/StudyRuntime/`에 놓고 Unity Windows 빌드 메뉴를 실행합니다. `DistributionBuild`가 플랫폼·길이·SHA256을 검사합니다. Mac에서 Windows Mono 모듈로 빌드할 수 있지만 Windows의 GUI·카메라 검증을 대신하지 않습니다.
 
 일반 빌드 스크립트는 QEV의 기본 의존성을 사용합니다. CPU 전용 배포를 재현할 때는 위 workflow의 검증된 artifact를 사용하거나 같은 wheel 교체·동결 목록 갱신·재검증 단계를 수행합니다. GPU 가속 배포와 CPU 배포의 용량·실행 성능을 구분합니다.
+
+Mac 개발 빌드는 환경 변수 `CAMPUS_MAC_SIGN_SHA1`로 로컬 서명 인증서 지문을 지정할 수 있습니다. 서명 검증이 성공하면 이 Mac의 Unity EditorPrefs에 지문을 보관해 다음 빌드에 재사용합니다. 인증서가 지정되지 않은 임시 서명 빌드는 업데이트 시 macOS에서 화면 기록 권한을 다시 요구할 수 있습니다.

@@ -15,7 +15,7 @@ namespace CampusCommons.Webcam
         public string Token {get; private set;}
         public bool Alive {get {try{return process!=null && !process.HasExited;}catch{return false;}}}
         public static string RuntimeDirectory => StudyRuntimeBootstrap.Root;
-        public void Start()
+        public void Start(bool enableScreen, int statusPid)
         {
             if(process!=null)throw new InvalidOperationException("Already started");
             string root=RuntimeDirectory;
@@ -28,9 +28,11 @@ namespace CampusCommons.Webcam
             Origin="http://127.0.0.1:"+port;Token=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
             var info=new ProcessStartInfo(python) {UseShellExecute=false,CreateNoWindow=true,
                 WorkingDirectory=root,RedirectStandardOutput=true,RedirectStandardError=true,
-                Arguments="-u "+Quote(script)+" --model-dir "+Quote(Path.Combine(root,"model"))+" --cache-dir "+Quote(Path.Combine(root,"hf-cache","hub"))+" --port "+port};
+                Arguments="-u "+Quote(script)+" --unity-study --model-dir "+Quote(Path.Combine(root,"model"))+" --cache-dir "+Quote(Path.Combine(root,"hf-cache","hub"))+" --port "+port+
+                    (enableScreen ? " --auto-screen" : "")};
             info.EnvironmentVariables["QEV_SESSION_TOKEN"]=Token;
             info.EnvironmentVariables["QEV_PARENT_PID"]=Process.GetCurrentProcess().Id.ToString();
+            if (statusPid > 0) info.EnvironmentVariables["CAMPUS_STATUS_PID"] = statusPid.ToString();
             info.EnvironmentVariables.Remove("PYTHONHOME");
             info.EnvironmentVariables.Remove("PYTHONPATH");
             info.EnvironmentVariables["PYTHONNOUSERSITE"]="1";

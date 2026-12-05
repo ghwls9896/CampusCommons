@@ -13,16 +13,28 @@ namespace CampusCommons.Webcam
         public static LobbyStudyWebcam Instance { get; private set; }
 
         readonly StudySession session=new StudySession();
+        readonly WebcamFrameEncoder encoder = new WebcamFrameEncoder();
         Seat[] seats=Array.Empty<Seat>(); Player player; Seat activeSeat;
         LocalStudyProcess local; WebCamTexture cameraTexture; UnityWebRequest request;
-        bool previewAttempted, openingPreview; bool focused=true; string message="", failure; float scanAt;
+        DesktopStudyStatus desktopStatus;
+        bool openingPreview, focused = true;
+        string message = "", failure;
+        float scanAt;
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+        const string ScreenRequestKey = "CampusCommons.Study.ScreenPrompt.v1";
+        const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)]
+        static extern byte CGPreflightScreenCaptureAccess();
+        [System.Runtime.InteropServices.DllImport(CoreGraphics)]
+        static extern byte CGRequestScreenCaptureAccess();
+#endif
         GUIStyle timerText, noticeText, button;
         public bool IsAvailable {get;private set;}
         public bool IsRunning=>session.Running;
         public bool PreviewReady=>cameraTexture && cameraTexture.isPlaying && cameraTexture.width>16;
         public string Status=>failure ?? (message.Length>0?message:session.Label);
         internal bool ShowsSeatHud => IsAvailable && !AccountGate.LobbyOverlayOwnsInput;
-        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !openingPreview && StudyRuntimeBootstrap.Ready;
+        bool CanStartFromSeat => IsAvailable && focused && !IsRunning && !openingPreview;
 
         internal string StatusFor(Player character) =>
             IsAvailable && IsRunning && character && character == player ? Status : null;
@@ -38,6 +50,9 @@ namespace CampusCommons.Webcam
         void Awake()
         {
             Instance = this;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            Debug.Log("STUDY_SCREEN_PREFLIGHT granted=" + (CGPreflightScreenCaptureAccess() != 0));
+#endif
             Application.runInBackground=true;focused=Application.isFocused;SceneManager.sceneLoaded+=SceneLoaded;Scan();
         }
         void SceneLoaded(Scene scene,LoadSceneMode mode){StopStudy();Scan();}
@@ -52,39 +67,44 @@ namespace CampusCommons.Webcam
             {
                 // Account revocation disables Player before this scan. Release its old seat too.
                 if(activeSeat && activeSeat.occupant==player && !seated)ReleaseSeat();
-                StopStudy();activeSeat=seated;previewAttempted=false;
+                StopStudy();activeSeat=seated;
             }
             IsAvailable=seated;
-            if(IsAvailable && focused && !previewAttempted)OpenPreview();
+            if (CanStartFromSeat && failure == null) StartFromSeat();
             if(IsAvailable && focused && !AccountGate.LobbyOverlayOwnsInput && Input.GetKeyDown(KeyCode.F8))ToggleStudy();
+            desktopStatus?.Show(Status);
         }
         void LateUpdate()
         {
             if(IsAvailable && focused){Cursor.lockState=CursorLockMode.None;Cursor.visible=true;}
         }
-        void OpenPreview(bool startAfterPreview = false)
+        public void ToggleStudy()
         {
-            previewAttempted = openingPreview = true;
-            failure = null;
-            StartCoroutine(PreparePreview(startAfterPreview));
+            if (IsRunning || openingPreview) EndStudy();
+            else { StopStudy(); StartFromSeat(); }
         }
-        public void ToggleStudy(){if(IsRunning)EndStudy();else StartFromSeat();}
         void StartFromSeat()
         {
             if (!CanStartFromSeat) return;
-            if (PreviewReady) StartStudy();
-            else OpenPreview(startAfterPreview: true);
+            openingPreview = true;
+            failure = null;
+            StartCoroutine(PreparePreview());
         }
-        public void StartStudy()
+
+        public void StartStudy() => BeginStudy(focused);
+
+        void BeginStudy(bool requestedWhileFocused)
         {
             if(!StudyRuntimeBootstrap.Ready){failure="공부 인식 준비가 끝나면 시작할 수 있습니다.";return;}
-            if(!PreviewReady || session.Running || !IsAvailable || !focused)return;
+            if(!PreviewReady || session.Running || !IsAvailable || !requestedWhileFocused)return;
             var gate = AccountGate.Instance;
             if (!gate || !gate.Ready || !gate.Session.IsAuthenticated) { failure="공부를 시작하려면 로그인해 주세요."; return; }
             var records = StudyRecordService.Instance;
             if (!records || !records.Begin()) { failure=records ? records.SyncStatus : "공부 기록을 준비하고 있습니다. 다시 시도해 주세요."; return; }
-            if(!session.Begin(IsAvailable,focused)){StudyRecordService.Instance.Finish();return;}
+            if(!session.Begin(IsAvailable,requestedWhileFocused)){StudyRecordService.Instance.Finish();return;}
             failure = null;
+            desktopStatus = new DesktopStudyStatus();
+            desktopStatus.Start();
             message="모델 준비 중";StartCoroutine(Run(session.Epoch));
         }
         void ReleaseSeat()
@@ -96,21 +116,27 @@ namespace CampusCommons.Webcam
         }
         public void EndStudy()
         {
-            StopStudy();ReleaseSeat();activeSeat=null;IsAvailable=false;previewAttempted=false;
+            StopStudy();ReleaseSeat();activeSeat=null;IsAvailable=false;
         }
         public void StopStudy()
         {
             session.Stop();StudyRecordService.Instance?.Finish();StopAllCoroutines();
+            desktopStatus?.Dispose();
+            desktopStatus = null;
             openingPreview = false;
             if(request!=null){request.Abort();request.Dispose();request=null;}
             if(cameraTexture){cameraTexture.Stop();Destroy(cameraTexture);cameraTexture=null;}
+            encoder.Dispose();
             local?.Dispose();local=null;message="";failure=null;
         }
-        void Fail(string value){StopStudy();previewAttempted=true;failure=value;}
-        IEnumerator PreparePreview(bool startAfterPreview)
+        void Fail(string value){StopStudy();failure=value;}
+        IEnumerator PreparePreview()
         {
             message="카메라 권한 확인 중";
-            yield return Application.RequestUserAuthorization(UserAuthorization.WebCam);
+            // Let Update finish the seat transition before opening any device.
+            yield return null;
+            if (!Application.HasUserAuthorization(UserAuthorization.WebCam))
+                yield return Application.RequestUserAuthorization(UserAuthorization.WebCam);
             if(!Application.HasUserAuthorization(UserAuthorization.WebCam)){Fail("카메라 권한이 필요합니다. 시스템 설정에서 허용해 주세요.");yield break;}
             if(WebCamTexture.devices.Length==0){Fail("사용할 수 있는 카메라가 없습니다.");yield break;}
             try{cameraTexture=new WebCamTexture(WebCamTexture.devices[0].name,1280,720,15);cameraTexture.Play();}
@@ -120,13 +146,34 @@ namespace CampusCommons.Webcam
                 if(Time.realtimeSinceStartup>deadline){Fail("카메라 영상을 받지 못했습니다.");yield break;}
                 yield return null;
             }
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            // Request in the signed game. The capture helper only checks access.
+            if (CGPreflightScreenCaptureAccess() == 0 && PlayerPrefs.GetInt(ScreenRequestKey) == 0)
+            {
+                PlayerPrefs.SetInt(ScreenRequestKey, 1);
+                PlayerPrefs.Save();
+                CGRequestScreenCaptureAccess();
+            }
+#endif
+            while (!StudyRuntimeBootstrap.Ready)
+            {
+                var runtime = StudyRuntimeBootstrap.Instance;
+                if (!runtime || runtime.Failed)
+                {
+                    Fail(runtime ? runtime.Status : "공부 인식을 준비할 수 없습니다.");
+                    yield break;
+                }
+                message = runtime.Status;
+                yield return null;
+            }
             openingPreview = false;
             message = "";
-            if (startAfterPreview) StartStudy();
+            // Seating began in focus. An OS sheet or switching apps may have taken focus.
+            BeginStudy(true);
         }
         IEnumerator Run(int epoch)
         {
-            try{local=new LocalStudyProcess();local.Start();}
+            try{local=new LocalStudyProcess();local.Start(true, desktopStatus?.ProcessId ?? 0);}
             catch(Exception e){Fail(e is System.IO.FileNotFoundException?e.Message:"로컬 모델을 실행하지 못했습니다. 설치 상태를 확인해 주세요.");yield break;}
             float deadline=Time.realtimeSinceStartup+90;
             bool ready=false;
@@ -136,7 +183,20 @@ namespace CampusCommons.Webcam
                 request=UnityWebRequest.Get(local.Origin+"/api/config");request.timeout=2;
                 yield return request.SendWebRequest();
                 if(request.result==UnityWebRequest.Result.Success){
-                    try{var config=JsonUtility.FromJson<Config>(request.downloadHandler.text);ready=config.mode=="fast" && config.interval_ms==1000;}
+                    try
+                    {
+                        var config = JsonUtility.FromJson<Config>(request.downloadHandler.text);
+                        ready = config.mode == "fast" && config.interval_ms == 1000;
+                        if (ready && config.study_protocol != RuntimePackageManifest.CurrentStudyProtocol)
+                        {
+                            request.Dispose();
+                            request = null;
+                            Fail("공부 인식 파일을 새 버전으로 준비해 주세요.");
+                            yield break;
+                        }
+                        if (ready)
+                            Debug.Log("STUDY_AUTO_START screenReady=" + config.screen_enabled);
+                    }
                     catch(Exception){ready=false;}
                 }
                 request.Dispose();request=null;
@@ -146,6 +206,7 @@ namespace CampusCommons.Webcam
             if(!ready){Fail("모델 준비 시간이 초과됐습니다. 다시 시작해 주세요.");yield break;}
             session.FrameSeen(Time.realtimeSinceStartup);
             message="분석 중";
+            int failedFrames = 0;
             while(session.Running && session.Epoch==epoch)
             {
                 if(!cameraTexture.isPlaying){Fail("카메라 연결이 끊겼습니다. 다시 시작해 주세요.");yield break;}
@@ -155,31 +216,80 @@ namespace CampusCommons.Webcam
                 }
                 session.FrameSeen(Time.realtimeSinceStartup);
                 double captured=Time.realtimeSinceStartupAsDouble;float began=Time.realtimeSinceStartup;byte[] bytes;
-                try{bytes=WebcamFrameEncoder.Encode(cameraTexture);}
+                try{bytes=encoder.Encode(cameraTexture);}
                 catch(Exception){Fail("카메라 프레임을 읽지 못했습니다.");yield break;}
-                request=new UnityWebRequest(local.Origin+"/api/infer","POST");
+                request=new UnityWebRequest(local.Origin+"/api/study-frame","POST");
                 request.uploadHandler=new UploadHandlerRaw(bytes);request.downloadHandler=new DownloadHandlerBuffer();request.timeout=30;
                 request.SetRequestHeader("Content-Type","image/jpeg");request.SetRequestHeader("Origin",local.Origin);
                 request.SetRequestHeader("X-Session-Token",local.Token);
                 yield return request.SendWebRequest();
-                string state=null;Decision decision=null;
-                if(request.result==UnityWebRequest.Result.Success){
-                    try{state=DecisionState(request.downloadHandler.text);decision=JsonUtility.FromJson<Decision>(request.downloadHandler.text);}catch(Exception){state=null;}
-                }
+                string reply = request.result == UnityWebRequest.Result.Success ? request.downloadHandler.text : null;
+                long responseCode = request.responseCode;
+                bool transient = request.result == UnityWebRequest.Result.ConnectionError ||
+                    request.responseCode == 429 || request.responseCode >= 500;
                 request.Dispose();request=null;
-                if(state==null){Fail("분석 오류입니다. 다시 시작해 주세요.");yield break;}
-                var records=StudyRecordService.Instance;var scores=decision.probabilities;
-                records.Observe(captured,new double[]{scores.studying,scores.phone,scores.other,scores.away,scores.drowsy});
-                string stable=records.Tracker?.Label;
-                if(stable!=null){if(!session.Apply(epoch,stable))yield break;message="";}
-                else message="분석 중";
+                var records = StudyRecordService.Instance;
+                if (transient && local.Alive && ++failedFrames < 3)
+                {
+                    records.BreakObservation();
+                    message = "분석 재시도 중";
+                    session.FrameSeen(Time.realtimeSinceStartup);
+                    yield return new WaitForSecondsRealtime(1);
+                    continue;
+                }
+                failedFrames = 0;
+                if (!ApplyFrame(reply, captured, epoch))
+                {
+                    Debug.LogWarning("Study frame rejected (HTTP " + responseCode + ").");
+                    Fail("분석 응답을 읽지 못했습니다. 재시도를 눌러 주세요.");
+                    yield break;
+                }
                 float wait=1-(Time.realtimeSinceStartup-began);
                 if(wait>0)yield return new WaitForSecondsRealtime(wait);
             }
         }
-        public static string DecisionState(string json)
+        bool ApplyFrame(string json, double captured, int epoch)
         {
-            var r=JsonUtility.FromJson<Decision>(json);
+            if (string.IsNullOrEmpty(json) || !session.Running || session.Epoch != epoch) return false;
+            Decision decision;
+            try { decision = JsonUtility.FromJson<Decision>(json); }
+            catch (ArgumentException) { return false; }
+            if (decision == null || !decision.ok || decision.mode != "fast") return false;
+
+            var records = StudyRecordService.Instance;
+            if (!decision.observed)
+            {
+                // Unity can instantiate missing nested JSON objects. Use the wire status fields.
+                if (decision.screen != "unknown" || !string.IsNullOrEmpty(decision.state)) return false;
+                records.BreakObservation();
+                switch (decision.reason)
+                {
+                    case "camera_unreadable": message = "카메라 영상 확인 필요"; break;
+                    case "screen_unsupported": message = "화면 캡처를 사용할 수 없음"; break;
+                    case "screen_permission": message = "화면 분석 권한 필요"; break;
+                    case "screen_no_window": message = "사용 중인 창을 찾는 중"; break;
+                    case "screen_model_failed": message = "화면 분석 재시도 중"; break;
+                    case "screen_capture_failed": message = "화면 캡처 실패 · 권한 확인"; break;
+                    case "screen_private": message = "개인정보 화면 · 측정 대기"; break;
+                    case "screen_delayed":
+                    case "screen_analyzing": message = "새 화면 분석 중"; break;
+                    default: message = "화면 내용 구분 중"; break;
+                }
+                return true;
+            }
+            if (ValidatedState(decision) == null) return false;
+            var p = decision.probabilities;
+            records.Observe(captured, new double[] { p.studying, p.phone, p.other, p.away, p.drowsy });
+            var stable = records.Tracker?.Label;
+            if (stable != null && !session.Apply(epoch, stable)) return false;
+            message = stable == null ? "분석 중" : "";
+            return true;
+        }
+
+        public static string DecisionState(string json) => ValidatedState(JsonUtility.FromJson<Decision>(json));
+
+        static string ValidatedState(Decision r)
+        {
             if(r==null||!r.ok||r.mode!="fast"||r.probabilities==null||StudySession.LabelFor(r.state)==null)return null;
             var p=r.probabilities;float[] values={p.studying,p.phone,p.other,p.away,p.drowsy};
             float sum=0,max=0;foreach(float v in values){if(float.IsNaN(v)||float.IsInfinity(v)||v<0||v>1)return null;sum+=v;max=Mathf.Max(max,v);}
@@ -187,11 +297,11 @@ namespace CampusCommons.Webcam
             if(Mathf.Abs(sum-1)>.001f||values[index]<max)return null;
             return r.state;
         }
-        [Serializable] class Config{public string mode;public int interval_ms;}
+        [Serializable] class Config{public string mode;public int interval_ms, study_protocol;public bool screen_enabled;}
         [Serializable] class Scores{public float studying,phone,other,away,drowsy;}
-        [Serializable] class Decision{public bool ok;public string state,mode;public Scores probabilities;}
+        [Serializable] class Decision{public bool ok,observed;public string state,mode,screen,reason;public Scores probabilities;}
         void OnApplicationFocus(bool value){focused=value;}
-        void OnApplicationPause(bool value){if(value)StopStudy();else previewAttempted=false;}
+        void OnApplicationPause(bool value){if(value)StopStudy();}
         void OnDisable(){EndStudy();}
         void OnDestroy()
         {
@@ -237,7 +347,9 @@ namespace CampusCommons.Webcam
             GUI.Box(rect, GUIContent.none);
             GUI.Label(rect, content, timerText);
 
-            string notice = failure ?? (player && player.IsFirstPerson ? StatusFor(player) : null);
+            string notice = failure ?? (openingPreview ? "웹캠 · 활성 창의 보이는 영역 자동 분석\n" + message : player && player.IsFirstPerson ? StatusFor(player) : null);
+            if (message == "화면 분석 권한 필요")
+                notice = "시스템 설정에서 화면 기록을 허용해 주세요. 이미 켜져 있으면 CampusCommons를 다시 열어 주세요.";
             if (notice == null) return;
             content.text = notice;
             width = Mathf.Min(460, space);
@@ -258,12 +370,17 @@ namespace CampusCommons.Webcam
             GUI.DrawTexture(preview, Texture2D.blackTexture);
             if (PreviewReady) DrawPreview(preview);
 
-            float buttonWidth = (width - gap) / 2;
-            bool enabled = GUI.enabled;
-            GUI.enabled = enabled && CanStartFromSeat;
-            if (GUI.Button(new Rect(x, buttonY, buttonWidth, buttonHeight), "시작", button)) StartFromSeat();
-            GUI.enabled = enabled;
-            if (GUI.Button(new Rect(x + buttonWidth + gap, buttonY, buttonWidth, buttonHeight), "일어나기", button))
+            if (failure != null)
+            {
+                width = (width - gap) / 2;
+                if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "재시도", button))
+                {
+                    StopStudy();
+                    StartFromSeat();
+                }
+                x += width + gap;
+            }
+            if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "일어나기", button))
                 EndStudy();
         }
 

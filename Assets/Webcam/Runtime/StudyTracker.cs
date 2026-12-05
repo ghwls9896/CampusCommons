@@ -34,7 +34,7 @@ namespace CampusCommons.Webcam
         const double RecentWeightSeconds = .8;
         const double StudyConfirmation = 3;
         const double NonstudyConfirmation = 2;
-        const double DrowsyConfirmation = 8;
+        int previousCameraActivity = -1;
         const string Studying = "studying";
         const string Other = "other";
 
@@ -87,9 +87,21 @@ namespace CampusCommons.Webcam
                 labelCandidate = candidate;
                 labelCandidateSince = capturedAt;
             }
-            double labelDelay = candidate == "drowsy" ? DrowsyConfirmation :
-                candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
+            double labelDelay = candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
+            if (candidate != "drowsy" && capturedAt - labelCandidateSince >= labelDelay)
+                Label = candidate;
+
+            int raw = 0;
+            for (int i = 1; i < scores.Length; i++)
+                if (scores[i] > scores[raw]) raw = i;
+            bool cameraActivity = raw == 1 || raw == 3 || raw == 4;
+            // Sleep must repeat, and its label must disappear as soon as the evidence changes.
+            if ((Label == "drowsy" && raw != 4) || (Label == "away" && raw != 3))
+                Label = null;
+            if (cameraActivity && ((raw != 4 && scores[raw] >= .75) ||
+                (raw == previousCameraActivity && scores[raw] >= .35)))
+                Label = States[raw];
+            previousCameraActivity = cameraActivity && scores[raw] >= .35 ? raw : -1;
 
             if (studyEvidence == studying)
             {
@@ -152,6 +164,7 @@ namespace CampusCommons.Webcam
         {
             // An unresolved transition or a gap provides no additional observed time.
             samples.Clear();
+            previousCameraActivity = -1;
             studying = timeTransitionPending = false;
             lastCapture = double.NaN;
             Label = labelCandidate = null;
