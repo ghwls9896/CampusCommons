@@ -221,8 +221,11 @@ public static class LobbyAccountMenuVerification
         double next = captured + 7;
         foreach (var activity in new[] { "drowsy", "phone", "away" })
         {
+            if (activity == "drowsy")
+                Check(Apply(reading.Replace("studying", activity), next++) && Status() != "자는중",
+                    "A single resting frame must not confirm sleep");
             Check(Apply(reading.Replace("studying", activity), next++)
-                && Status() == StudySession.LabelFor(activity), "First strong observation was delayed for " + activity);
+                && Status() == StudySession.LabelFor(activity), "Confirmed observation was delayed for " + activity);
         }
         foreach (var state in new[] { "studying", "drowsy", "away", "phone", "other" })
         {

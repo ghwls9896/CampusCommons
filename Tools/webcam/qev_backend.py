@@ -4,6 +4,7 @@ The in-memory encoding path follows OptionModel.encode in ken-jo/qev at
 ff55034b2f488e03fab774dc380b08d67a93071b, using its prompt, trained readout,
 condition head and calibration. See QEV-NOTICE.txt. No generated text is used.
 """
+from desktop_capture import camera_evidence
 from io import BytesIO
 from contextlib import nullcontext
 import gc
@@ -189,15 +190,19 @@ class QEVBackend:
             return result
         scores = result['probabilities']
         state = result['state']
-        if state in ('away', 'screen', 'other') and scores['away'] >= .16 and scores[state] < .65:
+        hints = camera_evidence(data)
+        present = hints.get('person')
+        if present is True:
+            result = self.refine_pose(result, 'away', 0)
+        elif present is False or state in ('away', 'drowsy') or scores['away'] >= .16:
             seat = self.classify_with(data, SEAT_CRITERIA, 'Check whether the foreground desk seat is occupied.')
             result['seconds'] += seat['seconds']
             empty = seat['probabilities']['empty']
-            if empty >= .80:
-                return self.refine_pose(result, 'away', empty)
+            if empty >= .8 or (present is False and (empty >= .45 or state == 'away')):
+                return self.refine_pose(result, 'away', max(.65, empty, scores['away']))
             if empty <= .15:
                 result = self.refine_pose(result, 'away', min(scores['away'], empty))
-                state, scores = result['state'], result['probabilities']
+        state, scores = result['state'], result['probabilities']
         if state != 'away' and state != 'phone' and .12 <= scores['phone'] < .60:
             handset = self.classify_with(data, HANDSET_CRITERIA,
                 'Inspect what the foreground person is holding and using in this camera image.')
@@ -211,10 +216,15 @@ class QEVBackend:
             evidence = posture['probabilities']
             if evidence['reading'] >= .65:
                 return self.refine_pose(result, 'paper', evidence['reading'])
-            if evidence['rest'] >= .75:
+            if evidence['rest'] >= .75 and not hints.get('eyesOpen'):
                 return self.refine_pose(result, 'drowsy', evidence['rest'])
-            if evidence['awake'] >= .75:
-                return self.refine_pose(result, 'drowsy', min(scores['drowsy'], 1 - evidence['awake']))
+            if state == 'drowsy':
+                # Unsupported sleep is a possible computer gaze. Screen evidence
+                # is still required for study credit; a phone or book can win.
+                revised = dict(scores)
+                revised['screen'] += revised['drowsy']
+                revised['drowsy'] = 0
+                return {**result, 'state': 'screen', 'confidence': revised['screen'], 'probabilities': revised}
         return result
 
     @staticmethod

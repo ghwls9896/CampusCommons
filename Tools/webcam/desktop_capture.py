@@ -12,6 +12,12 @@ from screen_study import Window
 MAC_HELPER = Path(__file__).with_name('study-window')
 
 
+def camera_evidence(jpeg):
+    if sys.platform != 'darwin' or not MAC_HELPER.is_file():
+        return {}
+    return MacDesktop().call('camera', data=jpeg, timeout=2)
+
+
 def desktop_provider():
     if sys.platform == 'darwin' and MAC_HELPER.is_file():
         return MacDesktop()
@@ -24,9 +30,9 @@ def desktop_provider():
 
 
 class MacDesktop:
-    def call(self, *args, timeout=3):
+    def call(self, *args, timeout=3, data=None):
         try:
-            result = subprocess.run([str(MAC_HELPER), *args], capture_output=True,
+            result = subprocess.run([str(MAC_HELPER), *args], capture_output=True, input=data,
                                     timeout=timeout, check=True,
                                     env={**os.environ, 'CAMPUS_WINDOW_PARENT': str(os.getpid())})
             return json.loads(result.stdout)

@@ -53,6 +53,31 @@ class QEVContractTests(unittest.TestCase):
         self.assertAlmostEqual(result['confidence'], .86)
         self.assertAlmostEqual(sum(result['probabilities'].values()), 1)
 
+    def test_sleep_requires_presence_and_confirmed_rest(self):
+        from unittest.mock import Mock, patch
+        from screen_study import combine
+        module = self.backend()
+        backend = module.QEVBackend.__new__(module.QEVBackend)
+        initial = dict(paper=.04, screen=.08, phone=.01, other=.02, drowsy=.83, away=.02)
+        for present, eyes, check, expected in [
+                (False, False, dict(empty=.62, occupied=.38), 'away'),
+                (True, True, dict(rest=.91, reading=.03, awake=.06), 'screen'),
+                (True, False, dict(rest=.52, reading=.20, awake=.28), 'screen'),
+                (True, False, dict(rest=.88, reading=.04, awake=.08), 'drowsy')]:
+            with self.subTest(expected=expected), patch.object(module, 'camera_evidence',
+                    return_value=dict(person=present, eyesOpen=eyes)):
+                backend.classify_with = Mock(side_effect=[
+                    dict(state='drowsy', seconds=.4, probabilities=initial),
+                    dict(seconds=.2, probabilities=check)])
+                result = backend.classify_pose(b'fixture')
+                self.assertEqual(result['state'], expected)
+                self.assertAlmostEqual(sum(result['probabilities'].values()), 1)
+                if expected == 'screen':
+                    scores = result['probabilities']
+                    self.assertFalse(combine(scores, 'unknown')['observed'])
+                    self.assertEqual(combine(scores, 'study')['state'], 'studying')
+                    self.assertEqual(combine(scores, 'other')['state'], 'other')
+
     def test_drowsy_result_is_accepted_without_a_sixth_unknown_category(self):
         result = self.backend().validate_answer({'choice': 'other', 'abstained': True, 'probabilities': {
             'studying': .19, 'phone': .19, 'other': .24, 'away': .19, 'drowsy': .19}})

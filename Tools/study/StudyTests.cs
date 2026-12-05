@@ -13,7 +13,14 @@ class StudyTests {
   foreach(int activity in new[]{1,3,4}) {
    s=new StudyTracker();for(int i=0;i<5;i++)s.Observe(i,P(0));s.Observe(5,P(activity));
    string expected=activity==1?"phone":activity==3?"away":"drowsy";
-   Check(s.Label==expected,"clear camera activity is displayed on its first result");
+   if(activity==4) {
+    Check(s.Label!=expected,"one frame cannot confirm sleep");
+    s.Observe(6,P(4));
+   }
+   Check(s.Label==expected,"confirmed camera activity appears promptly");
+   if(activity==4) {
+    s.Observe(7,P(0));Check(s.Label!=expected,"awake frame clears sleep immediately");
+   }
    s=new StudyTracker();var moderate=new[]{.15,.1,.15,.1,.1};moderate[activity]+=.4;
    s.Observe(0,moderate);Check(s.Label!=expected,"ambiguous first observation waits");
    s.Observe(1,moderate);Check(s.Label==expected,"two matching observations confirm activity");
