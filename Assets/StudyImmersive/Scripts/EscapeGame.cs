@@ -189,6 +189,7 @@ namespace CampusCommons.StudyImmersive
             if (!view || notebookPositions == null || notebookPositions.Length < 7 || !notebookPrefab) return false;
 
             avatar = player.transform.Find("Student character");
+            if (!OwnsPool) ClearPreparation();
             selecting = true;
             exitConfirm = false;
             player.enabled = false;
@@ -558,7 +559,7 @@ namespace CampusCommons.StudyImmersive
         public void ExitToLobby()
         {
             if (!selecting && !running) return;
-            ClearPreparation();
+            ClearPreparation(keepPool: true);
             if (running && IsTimeAttack) SaveTimeAttackRecord();
             if (caught && view && jumpCameraFov > 0) view.fieldOfView = jumpCameraFov;
             selecting = false;
@@ -644,7 +645,7 @@ namespace CampusCommons.StudyImmersive
             Physics.SyncTransforms();
         }
         void ClearNotebooks(){foreach(var item in notebooks)if(item){item.SetActive(false);Destroy(item);}notebooks.Clear();}
-        void OnDisable(){if(selecting || running)ExitToLobby();}
+        void OnDisable(){if(selecting || running)ExitToLobby();ClearPreparation();}
         void Styles()
         {
             if(title!=null)return;

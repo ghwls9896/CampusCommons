@@ -63,14 +63,24 @@ public static class EscapePdfVerification
             bool timed = stage >= 3;
             int count = timed ? 10 : stage==0 ? 5 : 7;
             Check(game.BeginSelection(player), $"Entry {AccountGate.Instance.Ready} {AccountGate.Instance.Message} {player.enabled} {player.currentSpace} {Camera.main} {game.notebookPositions?.Length} {game.notebookPrefab}");
-            Check(!game.ChooseMode(mode), "Premature start");
-            var bundle = new EscapeSheets { difficulty=timed ? "timeattack" : mode.ToString().ToLowerInvariant(), total_pages=1, questions=new EscapeSheet[count] };
             Field("difficulty").SetValue(game, mode);
-            Field("owner").SetValue(game, AccountGate.Instance?.Session?.UserId);
-            Field("prepared").SetValue(game,bundle);
-            Check(!game.ChooseMode(mode), "Incomplete bundle");
-            for(int i=0;i<count;i++)
-                bundle.questions[i]=new EscapeSheet { prompt="질문 "+i, options=new[]{"가","나","다","라"}, correct_index=i%4, source_page=1, source_quote="근거" };
+            var bundle = (EscapeSheets)Field("prepared").GetValue(game);
+            if(stage==0)
+            {
+                Check(!game.ChooseMode(mode), "Premature start");
+                bundle = new EscapeSheets { difficulty="timeattack", total_pages=1, questions=new EscapeSheet[10] };
+                Field("owner").SetValue(game, AccountGate.Instance.Session.UserId);
+                Field("prepared").SetValue(game,bundle);
+                for(int i=0;i<10;i++)
+                {
+                    Check(!game.ChooseMode(mode), "Incomplete bundle");
+                    bundle.questions[i]=new EscapeSheet { prompt="질문 "+i, options=new[]{"가","나","다","라"}, correct_index=i%4, source_page=1, source_quote="근거" };
+                }
+                Field("poolLifetime").SetValue(game,new CancellationToken(true));
+                Check(!game.ChooseMode(mode),"Expired session");
+                Field("poolLifetime").SetValue(game,AccountGate.Instance.Session.EscapeSessionLifetime);
+            }
+            Check(bundle!=null,"Pool lost on re-entry");
             Check(!game.ChooseMode((EscapeGame.Mode)((stage+1)%3)), "Wrong mode");
             Check(game.ChooseMode(mode),"Start");
             var items = (List<GameObject>)Field("notebooks").GetValue(game);
@@ -107,7 +117,7 @@ public static class EscapePdfVerification
                 if(timed) Field("found").SetValue(game,0);
             }
             game.ExitToLobby();
-            Check(Field("prepared").GetValue(game)==null,"Reset");
+            Check(ReferenceEquals(Field("prepared").GetValue(game),bundle),"Lost prepared questions");
             Debug.Log($"Escape PDF PASS {mode} {count}");
             after = Time.timeSinceLevelLoad+3;
             if(++stage<5) return;

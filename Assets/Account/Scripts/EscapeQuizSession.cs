@@ -35,6 +35,8 @@ namespace CampusCommons.Account
 
     public sealed partial class AccountSession
     {
+        public CancellationToken EscapeSessionLifetime => lifetime.Token;
+
         static readonly HttpClient EscapeClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         {
             Timeout = TimeSpan.FromSeconds(300),
