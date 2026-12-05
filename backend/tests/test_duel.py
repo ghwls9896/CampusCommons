@@ -405,19 +405,49 @@ def test_authoritative_timeout_grades_last_draft_and_reveals_only_own_review(gam
         assert game.state(0)['review'] == a['review']
 
 
-def test_legacy_ai_work_is_bounded_while_duel_uses_single_worker(game):
+def test_both_duel_requests_run_while_other_rooms_can_inspect(game):
     with game.open():
         game.hold_generation.clear()
         game.prepare()
         deadline = time.monotonic() + 2
-        while not game.generated:
+        while len(game.generated) < 2:
             assert time.monotonic() < deadline
             time.sleep(.01)
         headers = {'X-Quiz-Token': 'unused', 'Content-Type':'application/pdf'}
-        for path in ('/v1/pdfs/inspect', '/v1/quizzes'):
-            response = game.client.post(path, headers=headers, content=game.material)
-            assert response.status_code == 429 and response.json()['error']['code'] == 'busy'
+        assert game.client.post('/v1/pdfs/inspect', headers=headers, content=game.material).is_success
         assert game.state(0)['phase'] == 'generating'  # heartbeat is independent of AI/PDF work
         game.hold_generation.set()
         game.wait('playing')
         assert game.client.post('/v1/pdfs/inspect', headers=headers, content=game.material).is_success
+
+
+@pytest.mark.parametrize("difficulty,count", [("easy",5),("medium",7),("hard",7),("timeattack",10)])
+def test_escape_prepares_whole_set_during_duel(game, monkeypatch, difficulty, count):
+    questions = [dict(prompt=f"Q{i}", options=list("ABCD"), correct_index=3,
+                      source_page=1, source_quote="source") for i in range(count)]
+
+    async def generate(*args):
+        return {"questions": questions}
+
+    monkeypatch.setattr("escape_quiz.generate_sheets", generate)
+    with game.open():
+        game.hold_generation.clear()
+        game.prepare()
+        game.wait('generating')
+        url = f"/v1/escape/quizzes?difficulty={difficulty}&start_page=2&end_page=3"
+        headers = {"Content-Type":"application/pdf"}
+        def submit():
+            return game.client.post(url, headers=headers, content=game.material)
+        try:
+            assert not submit().is_success
+            headers["Authorization"] = "Bearer " + game.credentials[2]
+            response = submit()
+            assert response.is_success, response.text
+            assert len(response.json()["questions"]) == count
+            assert response.json()["questions"][0]["source_page"] == 2
+            questions[-1]['options'][0] = 'B'
+            assert submit().status_code == 502
+            questions.pop()
+            assert submit().status_code == 502
+        finally:
+            game.hold_generation.set()

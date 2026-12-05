@@ -530,7 +530,7 @@ namespace CampusCommons.Quiz
                 return;
             }
             theme.Line("공부한 PDF 선택", 32, true);
-            theme.Line(state.DifficultyLabel + "  ·  각자 자기 PDF로 3문제를 풉니다.", 21);
+            theme.Line("선택한 페이지와 답안을 Google Gemini 무료 서비스로 보내 3문제를 출제·채점합니다.", 21);
             actions.Add(theme.ActionButton(documentBytes == null ? "PDF 선택하기" : "다른 PDF 선택하기", ChoosePdf));
             if (documentBytes == null) return;
             theme.Line(document.Name + "  ·  " + document.SizeLabel);
