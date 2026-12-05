@@ -144,7 +144,7 @@ class ScreenStudyTests(unittest.TestCase):
             self.assertEqual(screen.observe(pdf), 'unknown')
             self.assertEqual(screen.observe(), 'unknown')
 
-    def test_windows_grabs_entire_selected_monitor_with_negative_origin(self):
+    def test_windows_clips_active_window_and_masks_occlusion(self):
         from contextlib import nullcontext
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -153,16 +153,31 @@ class ScreenStudyTests(unittest.TestCase):
 
         desktop = WindowsDesktop.__new__(WindowsDesktop)
         bounds = (-1600, -120, 0, 780)
-        window = Window('10', 20, 'test.exe', 'fixture', 'Small window', str((3, bounds)))
+        rect = (-1700, 0, -1200, 200)
+        desktop.window_rect = lambda _: rect
+        desktop.covers = lambda _: [(-1600, 0, -1500, 100)]
+        window = Window('10', 20, 'test.exe', 'fixture', 'Small window', str((3, bounds)), str(rect))
         desktop.active = lambda: window
         desktop.monitor_bounds = lambda *_: (3, bounds)
         capture = Mock()
-        capture.grab.return_value = SimpleNamespace(size=(1600, 900), bgra=b'\0' * (1600 * 900 * 4))
+        capture.grab.return_value = SimpleNamespace(size=(400, 200), bgra=b'\xff' * (400 * 200 * 4))
         desktop.grabber = lambda: nullcontext(capture)
         jpeg, _ = desktop.capture(window)
-        capture.grab.assert_called_once_with(bounds)
+        capture.grab.assert_called_once_with((-1600, 0, -1200, 200))
         with Image.open(BytesIO(jpeg)) as image:
-            self.assertEqual(image.size, (1280, 720))
+            self.assertEqual(image.size, (400, 200))
+            self.assertEqual(image.getpixel((50, 50)), (0, 0, 0))
+            self.assertEqual(image.getpixel((200, 50)), (255, 255, 255))
+
+    def test_uncertain_book_does_not_override_visible_entertainment(self):
+        result = combine(scores(paper=.46, screen=.31, other=.1, phone=.13), 'other')
+        self.assertEqual(result['state'], 'other')
+        self.assertEqual(result['probabilities']['studying'], 0)
+
+    def test_computer_score_does_not_instantly_confirm_ambiguous_phone(self):
+        result = combine(scores(phone=.39, screen=.38, other=.23), 'study')
+        self.assertEqual(result['state'], 'phone')
+        self.assertLess(result['probabilities']['phone'], .75)
 
     def test_ambiguous_paper_pose_does_not_invent_a_nonstudy_interval(self):
         self.assertFalse(combine(scores(paper=.45, screen=.4, other=.15), 'unknown')['observed'])

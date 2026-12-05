@@ -78,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/config':
             return self.send(200, {'interval_ms': 1000, 'mode': getattr(self.server.backend, 'mode', 'fast'),
                                    'device': self.server.backend.device,
-                                   'study_protocol': 7 if self.server.unity else 0,
+                                   'study_protocol': 8 if self.server.unity else 0,
                                    'screen_capture': self.server.screen is not None,
                                    'screen_enabled': bool(self.server.screen and self.server.screen.enabled),
                                    'model': self.server.model_label})

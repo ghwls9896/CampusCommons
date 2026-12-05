@@ -18,8 +18,8 @@ class StudyTests {
     s.Observe(6,P(4));
    }
    Check(s.Label==expected,"confirmed camera activity appears promptly");
-   if(activity==4) {
-    s.Observe(7,P(0));Check(s.Label!=expected,"awake frame clears sleep immediately");
+   if(activity==4 || activity==3) {
+    s.Observe(7,P(0));Check(s.Label!=expected,"return to the desk clears sleep or absence immediately");
    }
    s=new StudyTracker();var moderate=new[]{.15,.1,.15,.1,.1};moderate[activity]+=.4;
    s.Observe(0,moderate);Check(s.Label!=expected,"ambiguous first observation waits");

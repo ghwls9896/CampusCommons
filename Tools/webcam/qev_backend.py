@@ -36,6 +36,12 @@ HANDSET_CRITERIA = {
 }
 SEAT_CRITERIA = {
     'empty': 'The foreground seat is empty. People on a screen, in a poster or far behind the seat do not occupy it.',
+    'handset': 'A nearby person is holding or using a phone. Their hand or phone may hide their face.',
+    'rest': 'A person is slumped over the desk, resting on folded arms or a pillow. The back of the head may be visible.',
+    'occupied': 'A nearby person is doing something else. A visible shoulder, head, arm or hand counts even with the face hidden.',
+}
+OCCUPANCY_CRITERIA = {
+    'empty': SEAT_CRITERIA['empty'],
     'occupied': 'A real person is at the foreground seat. A partly visible person, or one slumped on the desk, still occupies it.',
 }
 POSTURE_CRITERIA = {
@@ -192,23 +198,42 @@ class QEVBackend:
         state = result['state']
         hints = camera_evidence(data)
         present = hints.get('person')
-        if present is True:
-            result = self.refine_pose(result, 'away', 0)
-        elif present is False or state in ('away', 'drowsy') or scores['away'] >= .16:
-            seat = self.classify_with(data, SEAT_CRITERIA, 'Check whether the foreground desk seat is occupied.')
+        # Failure to find a face is not positive evidence of absence.
+        # Compare partial-body activities directly against a truly empty scene.
+        if (state == 'away' and present is not True and max(scores['phone'], scores['drowsy']) < .12):
+            # Flat office backgrounds can confuse the four-way comparison.
+            # Never use this shortcut when there is a plausible handset or rest cue.
+            seat = self.classify_with(data, OCCUPANCY_CRITERIA, 'Check whether the foreground desk seat is occupied.')
             result['seconds'] += seat['seconds']
-            empty = seat['probabilities']['empty']
-            if empty >= .8 or (present is False and (empty >= .45 or state == 'away')):
-                return self.refine_pose(result, 'away', max(.65, empty, scores['away']))
-            if empty <= .15:
-                result = self.refine_pose(result, 'away', min(scores['away'], empty))
+            if seat['probabilities']['empty'] >= .90:
+                return self.refine_pose(result, 'away', seat['probabilities']['empty'])
+        if state == 'away' or (present is not True and (present is False or scores['away'] >= .16)):
+            seat = self.classify_with(data, SEAT_CRITERIA, 'Inspect the foreground, including hands, shoulders and the top of the head.')
+            result['seconds'] += seat['seconds']
+            clues = seat['probabilities']
+            empty = clues['empty']
+            if clues['handset'] >= .55:
+                return self.refine_pose(result, 'phone', clues['handset'])
+            if clues['rest'] >= .55 and not hints.get('eyesOpen'):
+                result = self.refine_pose(result, 'drowsy', clues['rest'])
+            elif present is not True and empty >= (.55 if state == 'away' else .85):
+                return self.refine_pose(result, 'away', max(empty, scores['away']))
+            elif state == 'away' and present is not True and empty == max(clues.values()):
+                return {**result, 'observed': False}
+            else:
+                result = self.refine_pose(result, 'away', 0)
+        elif present is True:
+            result = self.refine_pose(result, 'away', 0)
         state, scores = result['state'], result['probabilities']
-        if state != 'away' and state != 'phone' and .12 <= scores['phone'] < .60:
+        if .12 <= scores['phone'] < .65 and state not in ('away', 'drowsy'):
             handset = self.classify_with(data, HANDSET_CRITERIA,
                 'Inspect what the foreground person is holding and using in this camera image.')
             result['seconds'] += handset['seconds']
             if handset['probabilities']['handset'] >= .80:
                 return self.refine_pose(result, 'phone', handset['probabilities']['handset'])
+            if state == 'phone' and handset['probabilities']['unused'] >= .8:
+                result = self.refine_pose(result, 'phone', 0)
+                state, scores = result['state'], result['probabilities']
         if state == 'drowsy' or (state in ('paper', 'screen', 'other') and scores['drowsy'] >= .15 and scores[state] < .55):
             posture = self.classify_with(data, POSTURE_CRITERIA,
                 'Inspect the eyes, head support, hands and material directly under the head.')
@@ -248,7 +273,7 @@ class QEVBackend:
         def verdict(response):
             return response['state'] if response.get('confidence', 0) >= .65 else 'unknown'
 
-        overview = classify(data, 'One entire monitor, possibly showing several windows. '
+        overview = classify(data, 'Visible content of the active application window. '
                                   'Judge the dominant visible activity across the whole image.')
         if not overview.get('observed', True):
             return 'unknown'
@@ -284,7 +309,7 @@ class QEVBackend:
             for region in regions:
                 with image.crop(region) as pane, BytesIO() as buffer:
                     pane.save(buffer, format='JPEG', quality=85)
-                    if verdict(classify(buffer.getvalue(), 'One large pane of a split display.')) != result:
+                    if verdict(classify(buffer.getvalue(), 'One pane inside the active window.')) != result:
                         return 'unknown'
         return result
 

@@ -68,6 +68,9 @@ class WindowsDesktop:
         self.grabber = MSS
         # The dedicated worker needs desktop pixel coordinates at every monitor scale.
         ctypes.WinDLL('shcore').SetProcessDpiAwareness(2)
+        self.user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self.user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.user.GetWindow.restype = wintypes.HWND
         self.user.GetForegroundWindow.restype = wintypes.HWND
         self.user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         self.user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -95,9 +98,10 @@ class WindowsDesktop:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             return None
         monitor, bounds = self.monitor_bounds(hwnd)
-        if not bounds:
+        rect = self.window_rect(hwnd)
+        if not bounds or not rect:
             return None
-        return Window(str(hwnd), pid.value, app, app.removesuffix('.exe'), title.value, str((monitor, bounds)))
+        return Window(str(hwnd), pid.value, app, app.removesuffix('.exe'), title.value, str((monitor, bounds)), str(rect))
 
     def active(self):
         return self.window(self.user.GetForegroundWindow())
@@ -110,19 +114,51 @@ class WindowsDesktop:
         area = info.monitor
         return monitor, (area.left, area.top, area.right, area.bottom)
 
+    def window_rect(self, hwnd):
+        rect = self.types.RECT()
+        if self.user.GetWindowRect(hwnd, self.ctypes.byref(rect)):
+            return rect.left, rect.top, rect.right, rect.bottom
+
+    def covers(self, hwnd):
+        seen = {hwnd}
+        overlay = int(os.environ.get('CAMPUS_STATUS_PID', 0))
+        while hwnd := self.user.GetWindow(hwnd, 3):  # GW_HWNDPREV, higher in Z order
+            if hwnd in seen:
+                break
+            seen.add(hwnd)
+            if not self.user.IsWindowVisible(hwnd) or self.user.IsIconic(hwnd):
+                continue
+            pid = self.types.DWORD()
+            self.user.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
+            rect = self.window_rect(hwnd)
+            if rect and pid.value != overlay:
+                yield rect
+
     def capture(self, window):
         from PIL import Image
 
         if self.active() != window:
             return b'', ''
-        monitor, bounds = self.monitor_bounds(int(window.id))
-        if str((monitor, bounds)) != window.display:
+        hwnd = int(window.id)
+        monitor, bounds = self.monitor_bounds(hwnd)
+        rect = self.window_rect(hwnd)
+        if not rect or str(rect) != window.geometry or str((monitor, bounds)) != window.display:
             return b'', ''
+        left, top = max(rect[0], bounds[0]), max(rect[1], bounds[1])
+        right, bottom = min(rect[2], bounds[2]), min(rect[3], bounds[3])
+        if left >= right or top >= bottom:
+            return b'', ''
+        covered = set(self.covers(hwnd))
         with self.grabber() as grabber:
-            shot = grabber.grab(bounds)
+            shot = grabber.grab((left, top, right, bottom))
+        covered.update(self.covers(hwnd))
         if self.active() != window:
             return b'', ''
         with Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX') as image, BytesIO() as stream:
+            for x, y, end_x, end_y in covered:
+                if x < right and end_x > left and y < bottom and end_y > top:
+                    image.paste(0, (max(0, x-left), max(0, y-top),
+                                    min(right, end_x)-left, min(bottom, end_y)-top))
             image.thumbnail((1280, 1280))
             image.save(stream, format='JPEG', quality=85)
             return stream.getvalue(), ''
