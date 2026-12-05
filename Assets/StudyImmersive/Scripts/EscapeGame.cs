@@ -209,9 +209,7 @@ namespace CampusCommons.StudyImmersive
         public bool ChooseMode(Mode mode)
         {
             if(!selecting || exitConfirm || !player || !body || !view)return false;
-            if (pending != null) return false;
-            if (mode == Mode.TimeAttack || mode == Mode.TimeAttackDark) ClearPreparation();
-            else if (!Ready(mode)) return false;
+            if (!Ready(mode)) return false;
             ResetRoundState();
             currentMode = mode;
             target = SheetCount(mode);
@@ -424,7 +422,7 @@ namespace CampusCommons.StudyImmersive
             if (!running || IsEnded || IsAnswering || exitConfirm || !item || !item.activeSelf || !notebooks.Contains(item))
                 return false;
             activeSheet = item;
-            quizQuestions = IsTimeAttack ? CodeQuestions.RandomThree() : OpenPdfSheet();
+            quizQuestions = OpenPdfSheet();
             quizIndex = 0;
             quizFeedback = false;
             quizOpen = true;
@@ -707,7 +705,7 @@ namespace CampusCommons.StudyImmersive
                 else if(IsAnswering)
                 {
                     var q=quizQuestions[quizIndex];Panel(new Rect(270,112,740,500),.97f);
-                    GUI.Label(new Rect(305,132,670,40),IsTimeAttack ? L("코딩 문제  ","CODING QUESTION  ")+(quizIndex+1)+" / 3" : $"PDF    {found+1} / {target}    ·    p. {prepared.questions[found].source_page}",title);
+                    GUI.Label(new Rect(305,132,670,40),IsTimeAttack ? $"PDF    {found+1}    ·    p. {sourcePage}" : $"PDF    {found+1} / {target}    ·    p. {sourcePage}",title);
                     GUI.Label(new Rect(308,185,660,150),q.Prompt,text);
                     if(!quizFeedback)
                     {

@@ -60,10 +60,11 @@ public static class EscapePdfVerification
             var game = UnityEngine.Object.FindAnyObjectByType<EscapeGame>();
             var player = UnityEngine.Object.FindAnyObjectByType<Player>();
             var mode = (EscapeGame.Mode)stage;
-            int count = stage==0 ? 5 : 7;
+            bool timed = stage >= 3;
+            int count = timed ? 10 : stage==0 ? 5 : 7;
             Check(game.BeginSelection(player), $"Entry {AccountGate.Instance.Ready} {AccountGate.Instance.Message} {player.enabled} {player.currentSpace} {Camera.main} {game.notebookPositions?.Length} {game.notebookPrefab}");
             Check(!game.ChooseMode(mode), "Premature start");
-            var bundle = new EscapeSheets { difficulty=mode.ToString().ToLowerInvariant(), total_pages=1, questions=new EscapeSheet[count] };
+            var bundle = new EscapeSheets { difficulty=timed ? "timeattack" : mode.ToString().ToLowerInvariant(), total_pages=1, questions=new EscapeSheet[count] };
             Field("difficulty").SetValue(game, mode);
             Field("owner").SetValue(game, AccountGate.Instance?.Session?.UserId);
             Field("prepared").SetValue(game,bundle);
@@ -73,18 +74,43 @@ public static class EscapePdfVerification
             Check(!game.ChooseMode((EscapeGame.Mode)((stage+1)%3)), "Wrong mode");
             Check(game.ChooseMode(mode),"Start");
             var items = (List<GameObject>)Field("notebooks").GetValue(game);
-            Check(items.Count==count,"Sheet count");
-            for(int i=0;i<count;i++)
+            Check(items.Count==(timed?5:count),"Sheet count");
+            var options = new Dictionary<string,string>();
+            string last=null;
+            try
             {
-                Check(game.OpenSheet(items[count-i-1]) && game.CurrentCorrectAnswer==i%4,"Sheet");
-                Check(game.SubmitAnswer(i%4) && game.ContinueQuestion() && !game.IsAnswering && game.Found==i+1,"Collect");
+                for(int cycle=0;cycle<(timed?3:1);cycle++)
+                {
+                    var seen = new HashSet<string>();
+                    for(int i=0;i<count;i++)
+                    {
+                        Check(game.OpenSheet(items[items.Count-1-i%items.Count]),"Sheet");
+                        var quiz=(CodeQuestions.Question[])Field("quizQuestions").GetValue(game);
+                        Check(quiz.Length==1,"One question");
+                        var q=quiz[0];
+                        Check(q.Prompt!=last && seen.Add(q.Prompt),"Duplicate");
+                        last=q.Prompt;
+                        var original=Array.Find(bundle.questions,x=>x.prompt==q.Prompt);
+                        Check(q.Options[q.Correct]==original.options[original.correct_index],"Answer mapping");
+                        var sequence=string.Join("|",q.Options);
+                        Check(!options.TryGetValue(last,out var old) || old!=sequence,"Options unchanged");
+                        options[last]=sequence;
+                        Check(game.SubmitAnswer(q.Correct) && game.ContinueQuestion() && !game.IsAnswering
+                            && game.Found==cycle*count+i+1,"Collect");
+                    }
+                }
+                Check(game.ReadyToExit==!timed, "Finish");
             }
-            Check(game.ReadyToExit, "Finish");
+            finally
+            {
+                // Never persist synthetic scores as a player's personal best.
+                if(timed) Field("found").SetValue(game,0);
+            }
             game.ExitToLobby();
             Check(Field("prepared").GetValue(game)==null,"Reset");
             Debug.Log($"Escape PDF PASS {mode} {count}");
             after = Time.timeSinceLevelLoad+3;
-            if(++stage<3) return;
+            if(++stage<5) return;
             Finish(0);
         }
         catch(Exception e){Debug.LogException(e);Finish(1);}
