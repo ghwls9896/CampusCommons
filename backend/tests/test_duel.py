@@ -421,7 +421,7 @@ def test_both_duel_requests_run_while_other_rooms_can_inspect(game):
         assert game.client.post('/v1/pdfs/inspect', headers=headers, content=game.material).is_success
 
 
-@pytest.mark.parametrize("difficulty,count", [("easy",5),("medium",7),("hard",7)])
+@pytest.mark.parametrize("difficulty,count", [("easy",5),("medium",7),("hard",7),("timeattack",10)])
 def test_escape_prepares_whole_set_during_duel(game, monkeypatch, difficulty, count):
     questions = [dict(prompt=f"Q{i}", options=list("ABCD"), correct_index=3,
                       source_page=1, source_quote="source") for i in range(count)]

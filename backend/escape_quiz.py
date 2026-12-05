@@ -12,9 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from lobby import LobbyClose, read_account
 from quiz import QuizError, request_gemini, select_pdf_range
 
-Difficulty = Literal['easy', 'medium', 'hard']
-COUNTS = {'easy': 5, 'medium': 7, 'hard': 7}
-LEVELS = {'easy': '핵심 개념 확인', 'medium': '이해와 적용', 'hard': '비교와 추론'}
+Difficulty = Literal['easy', 'medium', 'hard', 'timeattack']
+COUNTS = {'easy': 5, 'medium': 7, 'hard': 7, 'timeattack': 10}
+LEVELS = {'easy': '핵심 개념 확인', 'medium': '이해와 적용', 'hard': '비교와 추론', 'timeattack': '핵심 개념 확인과 짧은 응용'}
 
 
 class SheetQuestion(BaseModel):
@@ -27,7 +27,7 @@ class SheetQuestion(BaseModel):
 
 
 class Sheets(BaseModel):
-    questions: list[SheetQuestion] = Field(max_length=7)
+    questions: list[SheetQuestion] = Field(max_length=max(COUNTS.values()))
 
 
 def normalized(text):
