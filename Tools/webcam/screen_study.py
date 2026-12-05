@@ -19,10 +19,11 @@ class Window:
     name: str
     title: str
     display: str = ''
+    geometry: str = ''
 
     @property
     def context(self):
-        return self.id, self.pid, self.app, self.title, self.display
+        return self.id, self.pid, self.app, self.title, self.display, self.geometry
 
 
 def combine(scores, screen):
@@ -31,15 +32,17 @@ def combine(scores, screen):
     engaged = state in ('paper', 'screen')
     if engaged and paper <= .5 and screen == 'unknown':
         return {'observed': False, 'screen': screen}
-    study = paper
-    if engaged and screen == 'study':
-        study += computer
-    result = {'studying': study, **{name: scores[name] for name in ('phone', 'other', 'away', 'drowsy')}}
-    if engaged or state == 'other':
-        result['other'] += paper + computer - study
+    result = {'studying': paper, **{name: scores[name] for name in ('phone', 'other', 'away', 'drowsy')}}
+    if engaged and paper <= .5:
+        # A tentative book guess cannot override visible entertainment.
+        result['studying'] = paper + computer if screen == 'study' else 0
+        if screen == 'other':
+            result['other'] += paper + computer
     else:
-        # Preserve visible phone use, absence and dozing when one leads camera evidence.
-        result[state] += computer
+        # Exclude the unresolved screen alternative instead of adding its entire
+        # weight to whichever camera activity happened to lead.
+        total = sum(result.values())
+        result = {name: value / total for name, value in result.items()}
     return {'observed': True, 'screen': screen, 'state': max(result, key=result.get), 'probabilities': result}
 
 

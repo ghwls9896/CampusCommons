@@ -58,12 +58,12 @@ func activeWindow() -> StudyWindow? {
 func stillActive(_ expected: StudyWindow) -> Bool {
     guard let current = activeWindow() else { return false }
     return current.id == expected.id && current.pid == expected.pid &&
-           current.display == expected.display && current.title == expected.title
+           current.display == expected.display && current.title == expected.title && current.frame == expected.frame
 }
 
 func dictionary(_ window: StudyWindow) -> [String: Any] {
     ["id": window.id, "pid": window.pid, "app": window.app, "name": window.name, "title": window.title,
-     "display": String(window.display)]
+     "display": String(window.display), "geometry": NSStringFromRect(window.frame)]
 }
 
 func output(_ value: [String: Any]) throws {
@@ -71,28 +71,69 @@ func output(_ value: [String: Any]) throws {
     FileHandle.standardOutput.write(data)
 }
 
+func covers(_ window: StudyWindow) -> [CGRect]? {
+    guard let id = UInt32(window.id),
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                                               id) as? [[String: Any]] else { return nil }
+    let overlay = ProcessInfo.processInfo.environment["CAMPUS_STATUS_PID"].flatMap(Int32.init)
+    return list.compactMap { item in
+        guard item[kCGWindowOwnerPID as String] as? Int32 != overlay,
+              (item[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+              let bounds = item[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              rect.intersects(window.frame) else { return nil }
+        // Dock and Screenshot maintain transparent display-sized surfaces.
+        // Their individual visible panels still count as occluders.
+        if rect == CGDisplayBounds(window.display),
+           let pid = item[kCGWindowOwnerPID as String] as? Int32,
+           let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+           owner == "com.apple.dock" || owner.hasPrefix("com.apple.screenshot") ||
+               owner == "com.apple.screencaptureui" { return nil }
+        return rect
+    }
+}
+
 func capture(_ foreground: StudyWindow) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     guard let display = content.displays.first(where: { $0.displayID == foreground.display }),
-          stillActive(foreground) else {
+          let target = content.windows.first(where: { String($0.windowID) == foreground.id }),
+          let before = covers(foreground), stillActive(foreground) else {
         try output([:])
         return
     }
-    let statusPid = ProcessInfo.processInfo.environment["CAMPUS_STATUS_PID"].flatMap(Int32.init)
-    let excluded = content.windows.filter {
-        statusPid != nil && $0.owningApplication?.processID == statusPid
-    }
-    let filter = SCContentFilter(display: display, excludingWindows: excluded)
+    let monitor = CGDisplayBounds(foreground.display)
+    let visible = foreground.frame.intersection(monitor)
+    guard !visible.isEmpty else { try output([:]); return }
+    let filter = SCContentFilter(display: display, including: [target])
     let config = SCStreamConfiguration()
-    let displayFrame = display.frame
-    let scale = min(1, 1280 / max(displayFrame.width, displayFrame.height))
-    config.width = max(1, Int(displayFrame.width * scale))
-    config.height = max(1, Int(displayFrame.height * scale))
+    config.sourceRect = visible.offsetBy(dx: -monitor.minX, dy: -monitor.minY)
+    let scale = min(CGFloat(filter.pointPixelScale), 1280 / max(visible.width, visible.height))
+    config.width = max(1, Int(visible.width * scale))
+    config.height = max(1, Int(visible.height * scale))
     config.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    guard stillActive(foreground) else {
+    var image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    guard let after = covers(foreground), stillActive(foreground) else {
         try output([:])
         return
+    }
+    // Window-only filtering excludes the desktop but can reveal covered content.
+    // Mask occlusions in display coordinates before OCR or inference.
+    if !before.isEmpty || !after.isEmpty {
+        guard let canvas = CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { try output([:]); return }
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let sx = CGFloat(image.width) / visible.width
+        let sy = CGFloat(image.height) / visible.height
+        canvas.setFillColor(gray: 0, alpha: 1)
+        for rect in before + after {
+            let cut = rect.intersection(visible)
+            if cut.isEmpty { continue }
+            canvas.fill(CGRect(x: (cut.minX - visible.minX) * sx, y: (visible.maxY - cut.maxY) * sy,
+                               width: cut.width * sx, height: cut.height * sy).integral)
+        }
+        guard let masked = canvas.makeImage() else { try output([:]); return }
+        image = masked
     }
     let recognition = VNRecognizeTextRequest()
     recognition.usesLanguageCorrection = false
@@ -121,8 +162,16 @@ func cameraEvidence() throws {
     let face = (faces.results ?? []).filter {
         $0.confidence >= 0.55 && $0.boundingBox.height >= 0.15
     }.max { $0.boundingBox.height < $1.boundingBox.height }
-    let person = face != nil || (people.results ?? []).contains {
+    var person = face != nil || (people.results ?? []).contains {
         $0.confidence >= 0.45 && $0.boundingBox.width * $0.boundingBox.height >= 0.07
+    }
+    if !person {
+        let hands = VNDetectHumanHandPoseRequest()
+        hands.maximumHandCount = 1
+        try? VNImageRequestHandler(cgImage: image).perform([hands])
+        if let hand = hands.results?.first, let points = try? hand.recognizedPoints(.all) {
+            person = points.values.filter { $0.confidence >= 0.5 }.count >= 6
+        }
     }
     func openEye(_ region: VNFaceLandmarkRegion2D?) -> Bool {
         guard let eye = region, let face = face else { return false }

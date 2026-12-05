@@ -96,7 +96,8 @@ namespace CampusCommons.Webcam
                 if (scores[i] > scores[raw]) raw = i;
             bool cameraActivity = raw == 1 || raw == 3 || raw == 4;
             // Sleep must repeat, and its label must disappear as soon as the evidence changes.
-            if (Label == "drowsy" && raw != 4) Label = null;
+            if ((Label == "drowsy" && raw != 4) || (Label == "away" && raw != 3))
+                Label = null;
             if (cameraActivity && ((raw != 4 && scores[raw] >= .75) ||
                 (raw == previousCameraActivity && scores[raw] >= .35)))
                 Label = States[raw];

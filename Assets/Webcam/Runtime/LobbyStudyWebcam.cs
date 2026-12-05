@@ -347,7 +347,7 @@ namespace CampusCommons.Webcam
             GUI.Box(rect, GUIContent.none);
             GUI.Label(rect, content, timerText);
 
-            string notice = failure ?? (openingPreview ? "웹캠 · 활성 모니터 전체 자동 분석\n" + message : player && player.IsFirstPerson ? StatusFor(player) : null);
+            string notice = failure ?? (openingPreview ? "웹캠 · 활성 창의 보이는 영역 자동 분석\n" + message : player && player.IsFirstPerson ? StatusFor(player) : null);
             if (message == "화면 분석 권한 필요")
                 notice = "시스템 설정에서 화면 기록을 허용해 주세요. 이미 켜져 있으면 CampusCommons를 다시 열어 주세요.";
             if (notice == null) return;
