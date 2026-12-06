@@ -331,7 +331,7 @@ namespace CampusCommons.LiarGame
             var commands = ButtonRow(discussionActions.transform);
             SetBounds(Rect(commands.gameObject), Vector2.zero, Vector2.one);
             ActionButton(commands, "라이어 지목하기", () => OpenPage(Page.Vote));
-            ActionButton(commands, "대화 기록 보기", () => OpenPage(Page.History), Card);
+            ActionButton(commands, "기록 · 채팅", () => OpenPage(Page.History), Card);
 
             detailPanel = Rect(NewUI("Discussion panel", canvasGo.transform));
             RoundedImage(detailPanel.gameObject, PanelOverlay);
@@ -485,7 +485,7 @@ namespace CampusCommons.LiarGame
             bool votePending = page == Page.VotePending;
             loading.SetActive(page == Page.Loading || votePending);
             loadingTitle.text = votePending ? "투표를 확인하고 있어요" : "대사를 준비하고 있어요";
-            loadingMessage.text = votePending ? "잠시 후 결과를 공개합니다." : "NPC 6명의 발언을 만들고 정확성을 확인 중이에요.";
+            loadingMessage.text = votePending ? "다른 참가자의 투표를 기다립니다. 최대 60초 후 공개됩니다." : "NPC 6명의 발언을 만들고 정확성을 확인 중이에요.";
             subtitleGroup.gameObject.SetActive(page is Page.Reveal or Page.AwaitResult);
             resultPrompt.transform.parent.gameObject.SetActive(CanConfirmResult());
             if (page != Page.Result) ApplyResultOpacity(1);
@@ -542,7 +542,9 @@ namespace CampusCommons.LiarGame
         private void RenderUpload()
         {
             Label(content, "학습 자료 불러오기", 33, TextColor, FontStyles.Bold);
-            Label(content, "PDF에서 제시어 후보를 찾아 토론을 시작합니다.", 22, Muted, preferredHeight: 54);
+            Label(content, "PDF는 게임 서버로, 제시어 관련 발췌문은 Modal로 전송됩니다.", 22, Muted, preferredHeight: 54);
+            Input(content, invite, "함께 플레이할 방 코드", value => invite = value);
+            ActionButton(content, "코드로 참가", () => RunRequest(() => backend.Join(invite, BeginRound, Fail)));
             var upload = CardPanel(content);
             Label(upload.transform, "텍스트 PDF   ·   최대 40 MB", 19, Gold, FontStyles.Bold);
             if (File.Exists(pdfPath))
@@ -553,15 +555,15 @@ namespace CampusCommons.LiarGame
             }
             Input(upload.transform, pdfPath, "PDF 파일을 선택하거나 경로를 입력하세요", value => pdfPath = value);
             var controls = ButtonRow(upload.transform);
-            ActionButton(controls, "파일 선택", () =>
+            ActionButton(controls, "파일 선택", async () =>
             {
-#if UNITY_EDITOR
-                var selected = UnityEditor.EditorUtility.OpenFilePanel("PDF 선택", "", "pdf");
-                if (!string.IsNullOrEmpty(selected)) { pdfPath = selected; error = ""; Render(); }
-#else
-                error = "빌드 실행 중에는 파일 선택 창이 포함되지 않아. 위 칸에 PDF 절대 경로를 입력해.";
-                Render();
-#endif
+                try
+                {
+                    var selected = await Quiz.QuizPdfPicker.OpenAsync("", destroyCancellationToken);
+                    if (this && page == Page.Upload && !busy && !string.IsNullOrEmpty(selected))
+                    { pdfPath = selected; error = ""; Render(); }
+                }
+                catch (Exception) { if (this) Fail("파일 경로를 직접 입력해 주세요."); }
             }, ButtonWood);
             ActionButton(controls, "PDF 업로드", () => RunRequest(() => backend.UploadPdf(pdfPath,
                 response => OnUploadSuccess(response), Fail)));
@@ -606,20 +608,7 @@ namespace CampusCommons.LiarGame
                     return;
                 }
                 page = Page.Loading;
-                RunRequest(() => backend.StartGame(firstConcept, secondConcept, response =>
-                {
-                    names = response.names;
-                    lines = response.lines;
-                    progress = response.progress;
-                    chosenCandidate = -1;
-                    result = null;
-                    busy = false;
-                    error = "";
-                    page = Page.Talk;
-                    nextClickAt = Time.unscaledTimeAsDouble + .34;
-                    Render();
-                    ShowProgress(progress);
-                }, Fail));
+                RunRequest(() => backend.StartGame(firstConcept, secondConcept, BeginRound, Fail));
             });
             if (concepts.Length > 0)
             {
@@ -664,7 +653,7 @@ namespace CampusCommons.LiarGame
                 if (stage.TryPickNpc(pointer, out int index)) SelectNpc(index);
                 return;
             }
-            if (page != Page.Talk || acknowledging || Time.unscaledTimeAsDouble < nextClickAt) return;
+            if (backend.Guest || page != Page.Talk || acknowledging || Time.unscaledTimeAsDouble < nextClickAt) return;
 
             nextClickAt = Time.unscaledTimeAsDouble + .34;
             int target = progress + 1;
@@ -686,24 +675,88 @@ namespace CampusCommons.LiarGame
             });
         }
 
+        private string invite = "";
+        private bool polling;
+        private float nextPoll;
+
+        private void BeginRound(LiarGameBackend.StartResponse response)
+        {
+            names = response.names;
+            lines = response.lines;
+            progress = response.progress;
+            chosenCandidate = -1;
+            result = null;
+            busy = false;
+            error = "";
+            page = progress == 7 ? Page.Discussion : Page.Talk;
+            nextClickAt = Time.unscaledTimeAsDouble + .34;
+            Render();
+            if (page == Page.Talk) ShowProgress(progress);
+        }
+
+        private void PollGuest()
+        {
+            if (polling || Time.unscaledTime < nextPoll) return;
+            if (page == Page.History)
+            {
+                polling = true;
+                nextPoll = Time.unscaledTime + 1;
+                backend.Poll(state => { polling = false; UpdateChat(state.chat); },
+                    message => { polling = false; UpdateChat(message); });
+                return;
+            }
+            if (page != Page.Talk || !backend.Guest) return;
+            polling = true;
+            nextPoll = Time.unscaledTime + 1;
+            backend.Poll(state => {
+                polling = false;
+                if (page != Page.Talk || state == null || state.progress <= progress) return;
+                progress = state.progress;
+                if (state.done) { page = Page.Discussion; Render(); }
+                else ShowProgress(progress);
+            }, message => { polling = false; ResetGame(false); Fail(message); });
+        }
+
         private void ShowProgress(int position)
         {
             var line = lines[position - 1];
             ShowSpeechBubble(line.speaker, names[line.speaker], line.text);
             dialogueStatus.text = string.IsNullOrEmpty(error)
-                ? $"{position}/{lines.Length} · 클릭하여 {(position == lines.Length ? "대화 끝내기" : "다음 발언")}"
+                ? backend.Guest ? $"{position}/6 · 방장 진행 중" : $"방 {backend.Code} · {position}/6 · 클릭하여 {(position == lines.Length ? "대화 끝내기" : "다음 발언")}"
                 : "진행을 확인하지 못했어요. 다시 클릭해 주세요.";
         }
 
+        private TMP_Text chatLog;
         private void RenderHistory()
         {
             ActionButton(content, "대화 기록 닫기", () => OpenPage(Page.Discussion), ButtonWood);
+            var entry = Input(content, "", "같은 방의 참가자에게 메시지 보내기", _ => {});
+            entry.characterLimit = 120;
+            ActionButton(content, "보내기", () => {
+                string text = entry.text.Trim();
+                if (text.Length == 0) return;
+                backend.Chat(text, data => {
+                    if (!entry || page != Page.History) return;
+                    if (entry.text.Trim() == text) entry.text = "";
+                    UpdateChat(data.chat);
+                }, message => UpdateChat(message));
+            });
+            chatLog = Label(content, "", 20);
+            chatLog.richText = false;
             foreach (var line in lines)
             {
                 var card = CardPanel(content);
                 Label(card.transform, names[line.speaker], 21, Gold, FontStyles.Bold);
                 Label(card.transform, line.text, 22);
             }
+        }
+
+        private void UpdateChat(string text)
+        {
+            if (page != Page.History || !chatLog) return;
+            chatLog.text = text ?? "";
+            var layout = chatLog.GetComponent<LayoutElement>();
+            if (layout) layout.preferredHeight = chatLog.preferredHeight + 12;
         }
 
         private void SelectNpc(int index)
@@ -715,6 +768,7 @@ namespace CampusCommons.LiarGame
 
         private void RenderVote()
         {
+            Label(content, "첫 투표 후 60초 안에 선택하세요. 모두 투표하면 결과가 공개됩니다.", 20);
             Label(content, chosenCandidate < 0 ? "라이어를 지목해 주세요" : "선택한 NPC · " + names[chosenCandidate],
                 29, Gold, FontStyles.Bold);
             Transform choices = ButtonRow(content);
@@ -775,6 +829,7 @@ namespace CampusCommons.LiarGame
 
         private void Update()
         {
+            PollGuest();
             if (page == Page.AwaitResult)
             {
                 var prompt = resultPrompt.transform.parent.gameObject;
@@ -804,6 +859,10 @@ namespace CampusCommons.LiarGame
             Label(comparison.transform, "라이어 제시어 · " + result.liar_concept, 23, Gold, FontStyles.Bold);
             Label(comparison.transform, "핵심 차이", 23, Gold, FontStyles.Bold);
             Label(comparison.transform, result.difference, 21);
+            if (result.late) Label(comparison.transform, "투표가 마감되어 내 선택은 집계에서 제외됐어요.", 20);
+            if (result.counts?.Length == 6)
+                for (int i = 0; i < 6; i++)
+                    if (result.counts[i] > 0) Label(comparison.transform, $"{names[i]} · {result.counts[i]}표", 21);
             var actions = ButtonRow(content);
             ActionButton(actions, "다시 플레이", () => ResetGame(true));
             if (seatExit != null) ActionButton(actions, "나가기", seatExit, ButtonWood);
@@ -829,6 +888,7 @@ namespace CampusCommons.LiarGame
 
         private void ResetGame(bool reusePdf)
         {
+            reusePdf &= !backend.Guest;
             busy = false;
             acknowledging = false;
             error = "";

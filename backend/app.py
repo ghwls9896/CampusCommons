@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from duel import duel_router
 from hosted_quiz import HostedQuiz
 from lobby import lobby_router
+from liar_game.rooms import router as liar_router
 from quiz import (QuizError, generate_quiz, grade_answers, pdf_page_count,
                   select_pdf_range, MAX_SELECTED_PAGES, GradingRequest, validate_grades)
 
@@ -45,6 +46,8 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
     worker = asyncio.Lock()
     budget_day = ''
     used = 0
+
+    api.include_router(liar_router(lobby_account_transport))
 
     @api.exception_handler(QuizError)
     async def quiz_error(_request, exc):

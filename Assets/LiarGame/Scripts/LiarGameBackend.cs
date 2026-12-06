@@ -13,11 +13,10 @@ namespace CampusCommons.LiarGame
     /// </summary>
     public sealed class LiarGameBackend : MonoBehaviour
     {
-        [Tooltip("Local PC: http://127.0.0.1:8000. For another PC, use the server machine's reachable address.")]
-        [SerializeField] private string baseUrl = "http://127.0.0.1:8000";
         [SerializeField, Range(15, 300)] private int timeoutSeconds = 240;
-
-        public string BaseUrl => baseUrl.TrimEnd('/');
+        public string BaseUrl => Account.AccountSession.QuizDuelBaseUrl + "/v1/liar";
+        public string Code { get; private set; }
+        public bool Guest { get; private set; }
         public string SessionId { get; private set; }
         private string roundId;
         public bool HasSession => !string.IsNullOrEmpty(SessionId);
@@ -36,6 +35,8 @@ namespace CampusCommons.LiarGame
         public class StartResponse
         {
             public string[] names;
+            public string code, session_id;
+            public bool guest;
             public string round_id;
             public int progress;
             public NpcMessage[] lines;
@@ -54,13 +55,15 @@ namespace CampusCommons.LiarGame
         public class NextResponse
         {
             public bool done;
+            public string chat;
             public int progress;
         }
 
         [Serializable]
         public class VoteResponse
         {
-            public bool correct;
+            public int[] counts;
+            public bool correct, late;
             public int chosen;
             public string chosen_name;
             public int liar;
@@ -94,10 +97,35 @@ namespace CampusCommons.LiarGame
             StartCoroutine(PostJson("/api/start", JsonUtility.ToJson(new StartBody
             {
                 session_id = SessionId, first_concept = firstConcept, second_concept = secondConcept
-            }), json =>
-            {
+            }), json => Accept(json, onSuccess, onError), onError));
+        }
+
+        [Serializable] private class Invitation { public string code; }
+        public void Join(string code, Action<StartResponse> onSuccess, Action<string> onError)
+        {
+            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim() }),
+                json => Accept(json, onSuccess, onError), onError));
+        }
+
+        [Serializable] private class Message { public string session_id, round_id, text; }
+        public void Chat(string text, Action<NextResponse> success, Action<string> failure)
+        {
+            StartCoroutine(PostJson("/api/chat", JsonUtility.ToJson(new Message {
+                session_id = SessionId, round_id = roundId, text = text
+            }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
+        }
+
+        public void Poll(Action<NextResponse> success, Action<string> failure)
+        {
+            StartCoroutine(PostJson("/api/state", JsonUtility.ToJson(new TurnBody {
+                session_id = SessionId, round_id = roundId
+            }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
+        }
+
+        private void Accept(string json, Action<StartResponse> onSuccess, Action<string> onError)
+        {
                 var response = JsonUtility.FromJson<StartResponse>(json);
-                if (response == null || string.IsNullOrEmpty(response.round_id) || response.progress != 1
+                if (response == null || string.IsNullOrEmpty(response.round_id) || response.progress < 1 || response.progress > 7
                     || response.names?.Length != 6 || response.lines?.Length != 6 || response.total_turns != 6)
                 {
                     onError?.Invoke("검증된 참가자 발언 여섯 개를 받지 못했습니다.");
@@ -113,9 +141,11 @@ namespace CampusCommons.LiarGame
                         return;
                     }
                 }
+                if (!string.IsNullOrEmpty(response.session_id)) SessionId = response.session_id;
+                Code = response.code;
+                Guest = response.guest;
                 roundId = response.round_id;
                 onSuccess?.Invoke(response);
-            }, onError));
         }
 
         public void AcknowledgeTurn(int progress, Action<NextResponse> onSuccess, Action<string> onError)
@@ -145,7 +175,7 @@ namespace CampusCommons.LiarGame
             }), json =>
             {
                 var response = JsonUtility.FromJson<VoteResponse>(json);
-                if (response == null || response.chosen != candidate || response.liar < 0 || response.liar >= 6
+                if (response == null || response.chosen < 0 || response.chosen >= 6 || response.liar < 0 || response.liar >= 6
                     || string.IsNullOrWhiteSpace(response.liar_name) || string.IsNullOrWhiteSpace(response.chosen_name)
                     || string.IsNullOrWhiteSpace(response.concept) || string.IsNullOrWhiteSpace(response.liar_concept)
                     || string.IsNullOrWhiteSpace(response.common_explanation)
@@ -204,6 +234,11 @@ namespace CampusCommons.LiarGame
             using (var request = UnityWebRequest.Post(BaseUrl + "/api/upload", form))
             {
                 request.timeout = timeoutSeconds;
+                var gate = Account.AccountGate.Instance;
+                if (!gate || !gate.Ready) { onError?.Invoke("먼저 로그인해 주세요."); yield break; }
+                var authorization = gate.Session.AuthorizeLiarAsync(request, destroyCancellationToken);
+                while (!authorization.IsCompleted) yield return null;
+                if (!authorization.IsCompletedSuccessfully) { onError?.Invoke("로그인을 확인해 주세요."); yield break; }
                 yield return request.SendWebRequest();
                 if (request.result != UnityWebRequest.Result.Success)
                 {
@@ -233,6 +268,11 @@ namespace CampusCommons.LiarGame
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.SetRequestHeader("Content-Type", "application/json; charset=utf-8");
                 request.timeout = requestTimeout > 0 ? requestTimeout : timeoutSeconds;
+                var gate = Account.AccountGate.Instance;
+                if (!gate || !gate.Ready) { onError?.Invoke("먼저 로그인해 주세요."); yield break; }
+                var authorization = gate.Session.AuthorizeLiarAsync(request, destroyCancellationToken);
+                while (!authorization.IsCompleted) yield return null;
+                if (!authorization.IsCompletedSuccessfully) { onError?.Invoke("로그인을 확인해 주세요."); yield break; }
                 yield return request.SendWebRequest();
                 if (request.result != UnityWebRequest.Result.Success)
                 {
