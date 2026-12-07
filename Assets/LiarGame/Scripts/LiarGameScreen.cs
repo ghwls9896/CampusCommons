@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -30,9 +29,7 @@ namespace CampusCommons.LiarGame
         private RectTransform detailPanel;
         private ScrollRect setupScroll;
         private ScrollRect detailScroll;
-        private TMP_Text statusText;
-        private readonly Image[] steps = new Image[5];
-        private readonly TMP_Text[] stepLabels = new TMP_Text[5];
+
         private TMP_Text dialogueStatus;
         private GameObject dialogueHud;
         private GameObject loading;
@@ -53,7 +50,8 @@ namespace CampusCommons.LiarGame
         private bool acknowledging;
         private double nextClickAt;
         private string error = "";
-        private string pdfPath = "";
+        private string firstPage = "", lastPage = "";
+        private bool selectingPdf, showRange;
         private string selectedFirstConcept = "";
         private string selectedSecondConcept = "";
         private bool pickingSecondConcept;
@@ -307,14 +305,9 @@ namespace CampusCommons.LiarGame
             setupPanel = Rect(NewUI("Game setup", canvasGo.transform));
             SetBounds(setupPanel, Vector2.zero, new Vector2(LiarGame3DStage.PanelWidth, 1));
             setupPanel.gameObject.AddComponent<Image>().color = PanelOverlay;
-            var room = Label(setupPanel, "도서관 토론실", 19, Gold, FontStyles.Bold);
-            PlaceHeader(Rect(room.gameObject), 23, 28);
-            var title = Label(setupPanel, "라이어 게임", 48, Title, FontStyles.Bold);
-            PlaceHeader(Rect(title.gameObject), 50, 59);
-            CreateProgressTabs(setupPanel);
-            statusText = Label(setupPanel, "", 20, Muted);
-            PlaceHeader(Rect(statusText.gameObject), 157, 54);
-            setupScroll = CreateScroll(setupPanel, 219, 25);
+            var title = Label(setupPanel, "라이어룸", 46, Title, FontStyles.Bold);
+            PlaceHeader(Rect(title.gameObject), 24, 62);
+            setupScroll = CreateScroll(setupPanel, 103, 25);
 
             dialogueHud = NewUI("Dialogue progress", canvasGo.transform);
             var hudRect = Rect(dialogueHud);
@@ -375,23 +368,6 @@ namespace CampusCommons.LiarGame
             resultPrompt = Label(prompt.transform, "클릭해서 결과 확인", 21, Title, FontStyles.Bold);
             SetBounds(Rect(resultPrompt.gameObject), Vector2.zero, Vector2.one);
             resultPrompt.alignment = TextAlignmentOptions.Center;
-        }
-
-        private void CreateProgressTabs(Transform parent)
-        {
-            string[] names = { "자료", "제시어", "발언", "투표", "결과" };
-            Transform row = ButtonRow(parent);
-            PlaceHeader(Rect(row.gameObject), 115, 32);
-            row.GetComponent<HorizontalLayoutGroup>().spacing = 5;
-            for (int index = 0; index < names.Length; index++)
-            {
-                var item = NewUI($"Step - {names[index]}", row);
-                steps[index] = RoundedImage(item, Card);
-                steps[index].raycastTarget = false;
-                stepLabels[index] = Label(item.transform, names[index], 16, Muted, FontStyles.Bold);
-                SetBounds(Rect(stepLabels[index].gameObject), Vector2.zero, Vector2.one);
-                stepLabels[index].alignment = TextAlignmentOptions.Center;
-            }
         }
 
         private ScrollRect CreateScroll(RectTransform parent, float top, float bottom)
@@ -505,18 +481,11 @@ namespace CampusCommons.LiarGame
                 Destroy(child);
             }
 
-            if (setup)
+            if (setup && (busy || !string.IsNullOrEmpty(error)))
             {
-                int currentStep = page == Page.Upload ? 0 : 1;
-                for (int index = 0; index < steps.Length; index++)
-                {
-                    steps[index].color = index == currentStep ? Gold : Card;
-                    stepLabels[index].color = index == currentStep ? Panel : Muted;
-                }
-
-                statusText.text = busy ? "자료를 읽고 있어요…"
-                    : string.IsNullOrEmpty(error) ? "PDF와 두 제시어를 준비하세요." : error;
-                statusText.color = string.IsNullOrEmpty(error) ? Muted : Negative;
+                var notice = Label(content, busy ? "연결 중…" : error, 21, busy ? Muted : Negative);
+                notice.GetComponent<LayoutElement>().preferredHeight =
+                    Mathf.Max(42, notice.GetPreferredValues(notice.text, Mathf.Max(180, setupScroll.viewport.rect.width - 30), 0).y + 14);
             }
             if (showDetails)
             {
@@ -541,32 +510,45 @@ namespace CampusCommons.LiarGame
 
         private void RenderUpload()
         {
-            Label(content, "학습 자료 불러오기", 33, TextColor, FontStyles.Bold);
-            Label(content, "PDF는 게임 서버로, 제시어 관련 발췌문은 Modal로 전송됩니다.", 22, Muted, preferredHeight: 54);
-            Input(content, invite, "함께 플레이할 방 코드", value => invite = value);
-            ActionButton(content, "코드로 참가", () => RunRequest(() => backend.Join(invite, BeginRound, Fail)));
-            var upload = CardPanel(content);
-            Label(upload.transform, "텍스트 PDF   ·   최대 40 MB", 19, Gold, FontStyles.Bold);
-            if (File.Exists(pdfPath))
+            ActionButton(content, "PDF로 게임 만들기", SelectAndUpload);
+            Label(content, "텍스트 PDF · 10 MB 이하. 제시어 관련 발췌문은 Modal로 전송됩니다.", 19, Muted, preferredHeight: 62);
+            ActionButton(content, showRange ? "전체 쪽 사용" : "쪽 범위 지정", () => {
+                showRange = !showRange;
+                Render();
+            }, Card);
+            if (showRange)
             {
-                var filename = Label(upload.transform, Path.GetFileName(pdfPath), 24, TextColor, FontStyles.Bold);
-                filename.textWrappingMode = TextWrappingModes.NoWrap;
-                filename.overflowMode = TextOverflowModes.Ellipsis;
+                var range = ButtonRow(content);
+                Input(range, firstPage, "시작 쪽", v => firstPage = v);
+                Input(range, lastPage, "끝 쪽", v => lastPage = v);
             }
-            Input(upload.transform, pdfPath, "PDF 파일을 선택하거나 경로를 입력하세요", value => pdfPath = value);
-            var controls = ButtonRow(upload.transform);
-            ActionButton(controls, "파일 선택", async () =>
-            {
-                try
-                {
-                    var selected = await Quiz.QuizPdfPicker.OpenAsync("", destroyCancellationToken);
-                    if (this && page == Page.Upload && !busy && !string.IsNullOrEmpty(selected))
-                    { pdfPath = selected; error = ""; Render(); }
-                }
-                catch (Exception) { if (this) Fail("파일 경로를 직접 입력해 주세요."); }
+            Label(content, "친구 방에 참가", 25, Title, FontStyles.Bold);
+            Input(content, invite, "방 코드", value => invite = value);
+            ActionButton(content, "참가", () => {
+                if (invite.Trim().Length != 10) { Fail("10자리 방 코드를 입력해 주세요."); return; }
+                RunRequest(() => backend.Join(invite, BeginRound, Fail));
             }, ButtonWood);
-            ActionButton(controls, "PDF 업로드", () => RunRequest(() => backend.UploadPdf(pdfPath,
-                response => OnUploadSuccess(response), Fail)));
+        }
+
+        private async void SelectAndUpload()
+        {
+            if (selectingPdf || busy) return;
+            int first = 0, last = 0;
+            if (showRange && (!int.TryParse(firstPage, out first) || !int.TryParse(lastPage, out last) ||
+                first < 1 || last < first || (long)last - first + 1 > Quiz.QuizDocument.MaxPages))
+            {
+                Fail("시작·끝 쪽을 확인해 주세요. 범위는 최대 1,000쪽입니다.");
+                return;
+            }
+            selectingPdf = true;
+            try
+            {
+                string path = await Quiz.QuizPdfPicker.OpenAsync("", destroyCancellationToken);
+                if (this && page == Page.Upload && !busy && !string.IsNullOrEmpty(path))
+                    RunRequest(() => backend.UploadPdf(path, OnUploadSuccess, Fail, first, last));
+            }
+            catch (Exception) { if (this) Fail("파일 선택 창을 열지 못했습니다. 다시 시도해 주세요."); }
+            finally { selectingPdf = false; }
         }
 
         private void OnUploadSuccess(LiarGameBackend.UploadResponse response)
@@ -585,12 +567,11 @@ namespace CampusCommons.LiarGame
         private void RenderConcepts()
         {
             Label(content, "제시어 두 개 선택", 33, TextColor, FontStyles.Bold);
-            Label(content, "서로 다른 제시어 두 개를 고르세요. 역할별 제시어는 게임마다 무작위로 배정됩니다.",
-                21, Muted);
+            if (concepts.Length < 2) Label(content, "PDF 본문에 나온 서로 다른 용어 두 개를 입력하세요.", 21, Muted, preferredHeight: 58);
             Label(content, "제시어 1", 21, Gold, FontStyles.Bold);
-            Input(content, selectedFirstConcept, "PDF에 나오는 개념", value => selectedFirstConcept = value);
+            Input(content, selectedFirstConcept, "PDF에 나오는 개념", value => selectedFirstConcept = value).onSelect.AddListener(_ => pickingSecondConcept = false);
             Label(content, "제시어 2", 21, Gold, FontStyles.Bold);
-            Input(content, selectedSecondConcept, "PDF에 나오는 다른 개념", value => selectedSecondConcept = value);
+            Input(content, selectedSecondConcept, "PDF에 나오는 다른 개념", value => selectedSecondConcept = value).onSelect.AddListener(_ => pickingSecondConcept = true);
             ActionButton(content, "게임 시작", () =>
             {
                 string firstConcept = selectedFirstConcept.Trim();
@@ -613,27 +594,23 @@ namespace CampusCommons.LiarGame
             if (concepts.Length > 0)
             {
                 Label(content, "PDF 추천 제시어", 22, Gold, FontStyles.Bold);
-                Transform slots = ButtonRow(content);
-                ActionButton(slots, "제시어 1에 넣기", () => { pickingSecondConcept = false; Render(); },
-                    pickingSecondConcept ? ButtonWood : Selected);
-                ActionButton(slots, "제시어 2에 넣기", () => { pickingSecondConcept = true; Render(); },
-                    pickingSecondConcept ? Selected : ButtonWood);
             }
 
-            string activeConcept = pickingSecondConcept ? selectedSecondConcept : selectedFirstConcept;
             Transform row = null;
             for (int index = 0; index < concepts.Length; index++)
             {
                 if (index % 2 == 0) row = ButtonRow(content);
                 string picked = concepts[index];
-                ActionButton(row, (activeConcept == picked ? "●  " : "○  ") + picked, () =>
+                string slot = selectedFirstConcept == picked ? "1 · " : selectedSecondConcept == picked ? "2 · " : "";
+                ActionButton(row, slot + picked, () =>
                 {
                     if (pickingSecondConcept) selectedSecondConcept = picked;
                     else selectedFirstConcept = picked;
+                    pickingSecondConcept = !pickingSecondConcept;
                     Render();
-                }, activeConcept == picked ? Selected : ButtonWood);
+                }, slot.Length > 0 ? Selected : ButtonWood);
             }
-            ActionButton(content, "처음으로", () => ResetGame(false), Card);
+            ActionButton(content, "다른 PDF 선택", () => ResetGame(false), Card);
         }
 
         private bool CanConfirmResult() => page == Page.AwaitResult

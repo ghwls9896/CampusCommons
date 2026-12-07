@@ -34,7 +34,7 @@ NPC별 독립 요청에 배정된 개념의 근거만 보낸다. 해설 생성�
 | /api/next | session_id, round_id, progress | progress, done |
 | /api/vote | session_id, round_id, candidate | correct, chosen, chosen_name, liar, liar_name, concept, liar_concept, common_explanation, liar_explanation, difference |
 
-- PDF는 최대 40MB·100페이지입니다. 추출 가능한 텍스트가 있어야 제시어의 근거를 찾을 수 있습니다.
+- PDF는 최대 10 MiB·선택 범위 1,000쪽입니다. 추출 가능한 텍스트가 있어야 제시어의 근거를 찾을 수 있습니다.
 - /api/start 응답의 lines에는 speaker, round, text만 들어갑니다. 이름 배열과 배열 순서는 Unity의 NPC 6명과 일치합니다. 제시어 역할과 라이어 이름은 성공한 투표 응답에서 처음 공개합니다.
 - progress는 2부터 7까지 순서대로 보내며, 7에서 대화가 끝납니다. 저장된 진행만 확인하므로 추가 AI 생성 요청은 발생하지 않습니다.
 - 이전 round_id, 턴 건너뛰기, 대화 종료 전 투표에는 409가 반환됩니다. 같은 선택의 투표를 재시도하면 같은 결과를 반환합니다. Qwen 연결 설정이 없거나 대사·해설 검증에 실패하면 라운드를 생성하지 않습니다.

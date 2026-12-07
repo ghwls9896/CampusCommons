@@ -18,7 +18,8 @@ from pypdf import PdfReader
 from pypdf.errors import DependencyError, PdfReadError
 
 app = FastAPI(title="CampusCommons Unity Liar Game", openapi_url=None)
-MAX_UPLOAD = 40 * 1024 * 1024
+MAX_SELECTED_PAGES = 1000
+MAX_UPLOAD = 10 * 1024 * 1024
 MAX_CONCEPTS = 18
 NAMES = ['지민', '서준', '하린', '도윤', '수아', '민재']
 PERSONAS = [
@@ -97,6 +98,7 @@ class Round:
 class Session:
     pages: list[str] = field(default_factory=list)
     concept_labels: dict[str, str] = field(default_factory=dict)
+    first_page: int = 1
     game: Round | None = None
     preparing: bool = False
     lock: Lock = field(default_factory=Lock, repr=False)
@@ -218,6 +220,53 @@ def concept_lines(text: str):
         yield pending
 
 
+NUMBERED_EXERCISE = re.compile(r"(?m)^\s*\d{1,3}[.)][ \t]+([^\n]+)")
+EXERCISE_TOPIC = re.compile(
+    r"(?:대해|대하여|이용하여|활용하여|[“\"]|^)[ \t]*"
+    r"([가-힣A-Za-z][가-힣A-Za-z0-9 +·-]{0,30}?)"
+    r"(?:이|가|을|를|은|는)\s+(?:수행|동작|실행|적용|이용|사용|어떻게|무엇|루프|아래)"
+    r"|(?:using|apply|trace|perform)\s+([a-zA-Z][a-zA-Z -]{1,40}?)(?=\s+(?:on|to|with)|[.:?])", re.I
+)
+
+
+def table_observations(answer):
+    """Read positions directly from integer rows in a worked solution."""
+    rows = []
+    for line in answer.splitlines():
+        for part in re.split(r"(?i)(?=(?:pass|step)\s*\d+\s*:)", line):
+            values = re.sub(r"(?i)^\s*(?:pass|step)\s*\d+\s*:\s*", "", part).strip().rstrip(".")
+            if re.fullmatch(r"[\[\]\d,+\-\s]+", values or " "):
+                numbers = re.findall(r"[-+]?\d+", values)
+                if 3 <= len(numbers) <= 30:
+                    rows.append(numbers)
+            if len(rows) == 4:
+                break
+        if len(rows) == 4:
+            break
+    if len(rows) < 2 or any(len(row) != len(rows[0]) for row in rows):
+        return ""
+    return "풀이표에서 직접 읽은 값: " + " ".join(
+        f"{i}번째 수열의 첫 값은 {row[0]}, 둘째 값은 {row[1]}, 끝 값은 {row[-1]}이다."
+        for i, row in enumerate(rows, 1)
+    )
+
+
+def worked_examples(pages):
+    """A numbered question and its worked answer form a single source block."""
+    for number, page in enumerate(pages, 1):
+        matches = list(NUMBERED_EXERCISE.finditer(page))
+        for index, heading in enumerate(matches):
+            prompt = re.sub(r"^.*?(?:대하여|대해|에서 다룬|에 다룬)\s+", "", heading[1])
+            topic = EXERCISE_TOPIC.search(prompt)
+            if not topic:
+                continue
+            label = concept_title(next(value.strip() for value in topic.groups() if value))
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(page)
+            answer = page[heading.end():end].strip()
+            if label and len(answer) >= 18:
+                yield label, number, (safe_excerpt(heading[1] + " " + answer, 850) + " " + table_observations(answer)).strip()
+
+
 def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
     pool: dict[str, ConceptCandidate] = {}
     normalized_pages = [list(concept_lines(text)) for text in pages]
@@ -283,6 +332,12 @@ def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
         strong_evidence = any(weight == 3 for weight in item.evidence.values())
         if item.evidence and (strong_evidence or item.headings or item.compared_with or len(item.evidence) >= 2):
             supported[key] = item
+    worksheet = len(supported) < 2
+    if worksheet:
+        for name, page, excerpt in worked_examples(pages):
+            item = supported.setdefault(concept_key(name), ConceptCandidate(name))
+            item.headings.add(page)
+            item.evidence[excerpt] = 2
     if not supported:
         return []
 
@@ -312,7 +367,7 @@ def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
             len(item.compared_with & supported.keys()),
         )
 
-    ranked = sorted(supported.values(), key=priority, reverse=True)
+    ranked = list(supported.values()) if worksheet else sorted(supported.values(), key=priority, reverse=True)
     aliases_to_keys = {}
     for item in ranked:
         for alias in item.aliases:
@@ -419,9 +474,13 @@ def pdf_context_for(pages, term, max_items=6, before=180):
     return matches
 
 
-def pdf_reference_text(pages, term, other_term, evidence):
+def pdf_reference_text(pages, term, other_term, evidence, first_page=1):
+    blocks = [(page, text) for name, page, text in worked_examples(pages)
+              if concept_key(name) == concept_key(term) and not term_pattern(other_term).search(text)]
+    if blocks:
+        return "\n".join(f"(PDF {page + first_page - 1}쪽) {text}" for page, text in blocks[:2])
     if any(is_named_explanation(text, term) for _, text in evidence):
-        return "\n".join(f"(PDF {page}쪽) {text}" for page, text in evidence)
+        return "\n".join(f"(PDF {page + first_page - 1}쪽) {text}" for page, text in evidence)
     other_match = term_pattern(other_term).search
     nearby = [
         (page, excerpt)
@@ -430,7 +489,7 @@ def pdf_reference_text(pages, term, other_term, evidence):
     ]
     references = dict.fromkeys([*evidence, *nearby])
     return "\n".join(
-        f"{index}. (PDF {page}쪽) {safe_excerpt(text, 390)}"
+        f"{index}. (PDF {page + first_page - 1}쪽) {safe_excerpt(text, 390)}"
         for index, (page, text) in enumerate(references, start=1)
     )[:1800]
 
@@ -643,6 +702,10 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         for index, key in enumerate(clue_keys)
     }
     tasks.update(COMPARISON_TASKS)
+    if all("풀이표에서 직접 읽은 값:" in source for source in (source_a, source_b)):
+        tasks["common_explanation"] = "A의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
+        tasks["liar_explanation"] = "B의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
+        tasks["difference"] = "양쪽 풀이 예의 중간 수열 값이나 위치를 실제 숫자로 대조해. 알고리즘 일반론은 추측하지 마."
     sources = (f"{concept}\n{source_a}", f"{liar_concept}\n{source_b}")
     draft_sources = tuple(answer_pattern.sub("이 개념", source) for source in (source_a, source_b))
     confirmed = {}
@@ -686,6 +749,8 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             reference = draft_sources[int(index == liar)]
             angle = ("한 줄 요약", "행동과 결과", "작동 순서", "자료 속 활용 사례",
                      "성립 조건", "일상적인 풀이")[index]
+            if "풀이표에서 직접 읽은 값:" in reference:
+                angle = "풀이표 한 줄에서 첫째·둘째·끝 중 한 위치의 숫자를 그대로 들어 예시를 설명하는 것"
             prompt = (
                 f"[자료]\n{reference}\n[말투] {PERSONAS[index]}\n"
                 f"개념 이름이나 자료를 언급하지 말고 자료에 쓰인 사실 하나를 한국어 반말로 설명해. "
@@ -771,21 +836,27 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
 
 @app.post("/api/upload")
-def upload(pdf: UploadFile = File(...)):
+def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page: int | None = None):
     if not pdf.filename or not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "PDF 파일만 업로드할 수 있습니다.")
     raw = pdf.file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
-        raise HTTPException(413, "파일 크기 제한은 40MB입니다.")
+        raise HTTPException(413, "파일 크기 제한은 10MB입니다.")
 
     try:
         with io.BytesIO(raw) as stream:
             reader = PdfReader(stream)
             if reader.is_encrypted and not reader.decrypt(""):
                 raise HTTPException(400, "암호가 걸리지 않은 PDF를 사용하세요.")
-            if len(reader.pages) > 100:
-                raise HTTPException(400, "100페이지 이하 PDF를 사용하세요.")
-            pages = [(page.extract_text() or "")[:15000] for page in reader.pages]
+            total = len(reader.pages)
+            if (start_page is None) != (end_page is None):
+                raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
+            first, last = (1, total) if start_page is None else (start_page, end_page)
+            if not 1 <= first <= last <= total:
+                raise HTTPException(400, f"1~{total}쪽 안에서 범위를 선택해 주세요.")
+            if last - first + 1 > MAX_SELECTED_PAGES:
+                raise HTTPException(400, "한 번에 최대 1,000쪽입니다. 범위를 줄여 주세요.")
+            pages = [(page.extract_text() or "")[:15000] for page in reader.pages[first-1:last]]
     except (DependencyError, PdfReadError, ValueError) as error:
         raise HTTPException(400, "PDF 텍스트를 읽지 못했습니다. 텍스트 PDF를 사용하세요.") from error
 
@@ -802,11 +873,6 @@ def upload(pdf: UploadFile = File(...)):
     finally:
         elapsed_ms = (perf_counter() - analysis_started) * 1000
         print(f"[LiarGame] concept analysis: {len(pages)} pages, {elapsed_ms:.1f} ms", flush=True)
-    if len(candidates) < 2:
-        raise HTTPException(
-            422, "PDF에서 설명 근거가 있는 서로 다른 제시어를 두 개 찾지 못했어요. 개념 설명이 더 많은 PDF로 다시 시도해 주세요."
-        )
-
     # One-syllable terms need a display label long enough for the current Unity input.
     labels = {}
     for candidate in candidates:
@@ -816,7 +882,7 @@ def upload(pdf: UploadFile = File(...)):
             label = f"{label} ({alias})" if alias else f"‘{label}’"
         labels[label] = candidate.name
     session_id = secrets.token_urlsafe(18)
-    SESSIONS[session_id] = Session(pages=pages, concept_labels=labels)
+    SESSIONS[session_id] = Session(pages=pages, concept_labels=labels, first_page=first)
     return {
         "session_id": session_id,
         "filename": pdf.filename,
@@ -858,8 +924,8 @@ def start(r: StartRequest):
     concept, evidence = topics[common_index]
     liar_concept, liar_evidence = topics[1 - common_index]
     liar = secrets.randbelow(len(NAMES))
-    source_a = pdf_reference_text(uploaded.pages, concept, liar_concept, evidence)
-    source_b = pdf_reference_text(uploaded.pages, liar_concept, concept, liar_evidence)
+    source_a = pdf_reference_text(uploaded.pages, concept, liar_concept, evidence, uploaded.first_page)
+    source_b = pdf_reference_text(uploaded.pages, liar_concept, concept, liar_evidence, uploaded.first_page)
     with uploaded.lock:
         if uploaded.preparing:
             raise HTTPException(409, '발언을 생성 중입니다.')

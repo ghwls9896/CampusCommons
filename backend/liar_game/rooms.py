@@ -40,13 +40,16 @@ class Join(BaseModel):
     code: str = Field(min_length=10, max_length=10)
 
 
-def parse_upload(pdf):
+def parse_upload(pdf, start=None, end=None):
     if not pdf.filename.lower().endswith('.pdf'):
         raise HTTPException(400, 'PDF 파일이 필요합니다.')
     file = pdf.file
     file.seek(0)
     try:
-        parsed = subprocess.run([sys.executable, '-m', 'liar_game.pdf_worker'],
+        args = [sys.executable, '-m', 'liar_game.pdf_worker']
+        if start is not None and end is not None:
+            args.extend([str(start), str(end)])
+        parsed = subprocess.run(args,
                                 stdin=file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env={'PYTHONUTF8': '1'}, cwd=Path(__file__).resolve().parents[1],
                                 timeout=25, check=True)
@@ -56,7 +59,7 @@ def parse_upload(pdf):
     if len(result) == 2:
         raise HTTPException(*result)
     doc, pages, labels = result
-    game.SESSIONS[doc['session_id']] = game.Session(pages=pages, concept_labels=labels)
+    game.SESSIONS[doc['session_id']] = game.Session(pages=pages, concept_labels=labels, first_page=start or 1)
     return doc
 
 
@@ -100,17 +103,19 @@ def router(transport, verify=None):
         return room
 
     @api.post('/upload')
-    async def upload(request: Request, uid=Depends(player)):
+    async def upload(request: Request, start_page: int | None = None, end_page: int | None = None, uid=Depends(player)):
+        if (start_page is None) != (end_page is None):
+            raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
         size = request.headers.get('content-length', '')
         if not size.isdecimal() or int(size) > game.MAX_UPLOAD + 65536:
-            raise HTTPException(413, '40MB 이하 PDF를 올려 주세요.')
+            raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
         if uploads.locked() or len(rooms) >= 16:
             raise HTTPException(429, '자료 처리 중입니다. 잠시 후 다시 시도하세요.')
         async with uploads:
             async with request.form(max_files=1, max_fields=0) as form:
                 if not getattr(form.get('pdf'), 'filename', None):
                     raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                doc = await run_in_threadpool(parse_upload, form['pdf'])
+                doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
             sid = doc['session_id']
             rooms[sid] = dict(host=uid, members={uid}, code=None, votes={})
             asyncio.get_running_loop().call_later(3600, expire, sid)

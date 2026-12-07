@@ -157,9 +157,26 @@ class UnityApiChecks(unittest.TestCase):
         )})
         self.assertEqual(no_text.status_code, 400)
         self.assertIn("OCR", no_text.json()["detail"])
-        self.assertEqual(no_concepts.status_code, 422)
-        self.assertIn("두 개 찾지 못했어요", no_concepts.json()["detail"])
-        self.assertFalse(service.SESSIONS)
+        self.assertEqual(no_concepts.status_code, 200)
+        self.assertEqual(no_concepts.json()["concepts"], [])
+        self.assertIn(no_concepts.json()["session_id"], service.SESSIONS)
+
+    def test_numbered_examples_use_only_their_own_answer(self):
+        pages = ["1. 다음 입력에 대해 버블 정렬이 수행되는 과정을 보이자.\n"
+                 "시작 4 1 3 / PASS 1: 1 3 4 / PASS 2: 변동 없음\n"
+                 "2. 다음 입력에 대해 선택 정렬이 수행되는 과정을 보이자.\n"
+                 "시작 4 1 3 / 단계 1: 1 4 3 / 단계 2: 1 3 4"]
+        self.assertEqual([c.name for c in service.candidate_concepts(pages)], ["버블 정렬", "선택 정렬"])
+        ref = service.pdf_reference_text(pages, "버블 정렬", "선택 정렬", [], 5)
+        self.assertIn("5쪽", ref)
+        self.assertIn("PASS 2", ref)
+        self.assertNotIn("선택 정렬", ref)
+
+    def test_upload_page_range(self):
+        files = {"pdf": ("study.pdf", self.pdf, "application/pdf")}
+        self.assertEqual(self.client.post("/api/upload?start_page=1&end_page=1", files=files).status_code, 200)
+        for query in ("start_page=1", "start_page=0&end_page=1", "start_page=1&end_page=2"):
+            self.assertEqual(self.client.post("/api/upload?"+query, files=files).status_code, 400)
 
     def test_short_korean_label_maps_to_grounded_concept_through_vote(self):
         pages = [
