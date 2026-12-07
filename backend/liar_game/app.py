@@ -267,6 +267,38 @@ def worked_examples(pages):
                 yield label, number, (safe_excerpt(heading[1] + " " + answer, 850) + " " + table_observations(answer)).strip()
 
 
+SLIDE_BULLET = re.compile(r"^\s*(?:[➢➤►▶•●▪◆■‣∙◦–—]|[-*](?=\s))\s*")
+
+
+def slide_topics(pages):
+    """Associate a slide heading with the following bullet text on that page."""
+    for number, page in enumerate(pages, 1):
+        rows = [row.strip() for row in page.splitlines() if row.strip()]
+        first = next((i for i, row in enumerate(rows) if SLIDE_BULLET.match(row)), None)
+        if first is None:
+            continue
+        # The line immediately before the bullets is usually the slide title,
+        # even when the PDF repeats a course header at the top of every page.
+        sections = [(rows[first - 1], first, len(rows))] if first else []
+        # Some slides have several topic bullets, each followed by sub-bullets.
+        top = [i for i in range(first, len(rows)) if rows[i][0] == rows[first][0]]
+        for offset, i in enumerate(top):
+            end = top[offset + 1] if offset + 1 < len(top) else len(rows)
+            if i + 1 < end and SLIDE_BULLET.match(rows[i + 1]):
+                sections.append((SLIDE_BULLET.sub("", rows[i]), i + 1, end))
+        for heading, start, end in sections:
+            heading = re.sub(r"^\d+(?:\.\d+)+\s+", "", heading)
+            name, aliases = label_and_aliases(heading)
+            if not name or (("(" in heading or ")" in heading) and not heading.endswith(")")):
+                continue
+            parts = [SLIDE_BULLET.sub("", row).strip() for row in rows[start:end]
+                     if not row.isdecimal()]
+            body = " ".join(part for part in parts if part and part != heading)
+            if len(body.split()) < 5 or len(body) < 24 or INSTRUCTION.search(body):
+                continue
+            yield name, aliases, number, safe_excerpt(body, 650)
+
+
 def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
     pool: dict[str, ConceptCandidate] = {}
     normalized_pages = [list(concept_lines(text)) for text in pages]
@@ -338,6 +370,13 @@ def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
             item = supported.setdefault(concept_key(name), ConceptCandidate(name))
             item.headings.add(page)
             item.evidence[excerpt] = 2
+    use_slides = len(supported) < 2
+    if use_slides:
+        for name, aliases, page, excerpt in slide_topics(pages):
+            item = supported.setdefault(concept_key(name), ConceptCandidate(name))
+            item.aliases.update(aliases)
+            item.headings.add(page)
+            item.evidence[excerpt] = 2
     if not supported:
         return []
 
@@ -368,6 +407,8 @@ def candidate_concepts(pages: list[str]) -> list[ConceptCandidate]:
         )
 
     ranked = list(supported.values()) if worksheet else sorted(supported.values(), key=priority, reverse=True)
+    if use_slides:
+        ranked.sort(key=lambda item: (bool(item.aliases), len(item.headings)), reverse=True)
     aliases_to_keys = {}
     for item in ranked:
         for alias in item.aliases:
@@ -479,6 +520,10 @@ def pdf_reference_text(pages, term, other_term, evidence, first_page=1):
               if concept_key(name) == concept_key(term) and not term_pattern(other_term).search(text)]
     if blocks:
         return "\n".join(f"(PDF {page + first_page - 1}쪽) {text}" for page, text in blocks[:2])
+    slides = [(page, text) for name, _, page, text in slide_topics(pages)
+              if concept_key(name) == concept_key(term) and not term_pattern(other_term).search(text)]
+    if slides:
+        return "\n".join(f"(PDF {page + first_page - 1}쪽) {term}: {text}" for page, text in slides[:2])
     if any(is_named_explanation(text, term) for _, text in evidence):
         return "\n".join(f"(PDF {page + first_page - 1}쪽) {text}" for page, text in evidence)
     other_match = term_pattern(other_term).search

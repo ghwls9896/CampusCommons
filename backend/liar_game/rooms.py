@@ -83,7 +83,7 @@ def router(transport, verify=None):
         token = request.headers.get('authorization', '')
         key = hashlib.sha256(token.encode()).digest()
         if key in cache and cache[key][0] > time.time():
-            request.state.nickname = cache[key][2]
+            request.state.nickname, request.state.level = cache[key][2:]
             return cache[key][1]
         try:
             account = await read_account(token, transport)
@@ -91,8 +91,8 @@ def router(transport, verify=None):
             raise HTTPException(401, '로그인을 다시 확인해 주세요.')
         if len(cache) >= 64:
             cache.clear()
-        cache[key] = min(time.time()+30, account.expires_at), account.user_id, account.nickname
-        request.state.nickname = account.nickname
+        cache[key] = min(time.time()+30, account.expires_at), account.user_id, account.nickname, account.level
+        request.state.nickname, request.state.level = account.nickname, account.level
         return account.user_id
 
     api = APIRouter(prefix='/v1/liar/api')
@@ -122,7 +122,7 @@ def router(transport, verify=None):
             raise HTTPException(409, f'{seat}번은 이미 사용 중입니다. {free}번 중 빈 의자에 앉아 같은 코드로 참가해 주세요.')
         return seat - 7
 
-    def new_room(uid, nickname, seat=None):
+    def new_room(uid, nickname, level, seat=None):
         if len(rooms) >= 16:
             raise HTTPException(429, '방이 모두 사용 중입니다. 잠시 후 다시 시도하세요.')
         sid = secrets.token_urlsafe(18)
@@ -131,7 +131,7 @@ def router(transport, verify=None):
             code = secrets.token_hex(5).upper()
         players = [None] * 4
         players[(seat or 7) - 7] = uid
-        rooms[sid] = dict(host=uid, members={uid}, players=players, names={uid: nickname}, visits={},
+        rooms[sid] = dict(host=uid, members={uid}, players=players, names={uid: nickname}, levels={uid: level}, visits={},
                           code=code, votes={}, seen={})
         asyncio.get_running_loop().call_later(3600, expire, sid)
         return sid
@@ -140,7 +140,7 @@ def router(transport, verify=None):
     async def open_room(request: Request, uid=Depends(player), seat: int | None = Query(None, ge=7, le=10)):
         sid = next((sid for sid, room in rooms.items() if room['host'] == uid and 'data' not in room), None)
         if sid is None:
-            sid = new_room(uid, getattr(request.state, 'nickname', '방장'), seat)
+            sid = new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0), seat)
         elif seat is not None:
             room = rooms[sid]
             prune_waiting(room)
@@ -187,7 +187,7 @@ def router(transport, verify=None):
                         raise HTTPException(400, 'PDF 파일이 필요합니다.')
                     doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
             parsed = game.SESSIONS.pop(doc['session_id'])
-            sid = session_id if session_id is not None else new_room(uid, getattr(request.state, 'nickname', '방장'))
+            sid = session_id if session_id is not None else new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0))
             room = host_room(sid, uid)
             game.SESSIONS[sid] = parsed
             return dict(doc, session_id=sid, code=room['code'])
@@ -196,6 +196,7 @@ def router(transport, verify=None):
         room['members'].remove(uid)
         room['players'][room['players'].index(uid)] = None
         room['names'].pop(uid, None)
+        room['levels'].pop(uid, None)
         room['visits'].pop(uid, None)
         room['seen'].pop(uid, None)
 
@@ -205,13 +206,15 @@ def router(transport, verify=None):
                 release_guest(room, member)
 
     @api.post('/seats')
-    async def seats(r: SeatVisit, uid=Depends(player)):
+    async def seats(r: SeatVisit, request: Request, uid=Depends(player)):
         room = access(r, uid)
         if 'data' not in room:
             if uid != room['host']:
                 room['seen'][uid] = time.monotonic()
             prune_waiting(room)
-        return dict(own_seat=7 + room['players'].index(uid), host_seat=7 + room['players'].index(room['host']),
+        room['levels'][uid] = getattr(request.state, 'level', 0)
+        return dict(levels=[room['levels'].get(member, 0) for member in room['players']],
+                    own_seat=7 + room['players'].index(uid), host_seat=7 + room['players'].index(room['host']),
                     names=[room['names'].get(member, '') for member in room['players']])
 
     @api.post('/leave-seat')
@@ -264,6 +267,7 @@ def router(transport, verify=None):
                     raise HTTPException(409, '투표가 시작되어 참가할 수 없습니다.')
                 slot = available_slot(room, seat)
                 room['players'][slot] = uid
+                room['levels'][uid] = getattr(request.state, 'level', 0)
                 room['names'][uid] = getattr(request.state, 'nickname', f'{slot + 7}번 참가자')
             if r.visit:
                 room['visits'][uid] = r.visit
