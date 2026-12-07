@@ -47,13 +47,15 @@ class Join(BaseModel):
     code: str = Field(min_length=10, max_length=10)
 
 
-def parse_upload(pdf, start=None, end=None):
+def parse_upload(pdf, start=None, end=None, model_select=False):
     if not pdf.filename.lower().endswith('.pdf'):
         raise HTTPException(400, 'PDF 파일이 필요합니다.')
     file = pdf.file
     file.seek(0)
     try:
         args = [sys.executable, '-m', 'liar_game.pdf_worker']
+        if model_select:
+            args.append('--model-select')
         if start is not None and end is not None:
             args.extend([str(start), str(end)])
         parsed = subprocess.run(args,
@@ -163,7 +165,7 @@ def router(transport, verify=None):
 
     @api.post('/upload')
     async def upload(request: Request, start_page: int | None = None, end_page: int | None = None,
-                     session_id: str | None = None, uid=Depends(player)):
+                     session_id: str | None = None, model_select: bool = False, uid=Depends(player)):
         if (start_page is None) != (end_page is None):
             raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
         if session_id is not None:
@@ -180,12 +182,12 @@ def router(transport, verify=None):
                         if file.tell() + len(chunk) > game.MAX_UPLOAD:
                             raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
                         file.write(chunk)
-                    doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page)
+                    doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page, model_select)
             else:
                 async with request.form(max_files=1, max_fields=0) as form:
                     if not getattr(form.get('pdf'), 'filename', None):
                         raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                    doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
+                    doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page, model_select)
             parsed = game.SESSIONS.pop(doc['session_id'])
             sid = session_id if session_id is not None else new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0))
             room = host_room(sid, uid)
@@ -233,7 +235,7 @@ def router(transport, verify=None):
         if generation.locked():
             raise HTTPException(429, '다른 방의 대사를 준비 중입니다. 잠시 후 다시 시도하세요.')
         if r.session_id not in game.SESSIONS:
-            raise HTTPException(409, 'PDF를 선택하고 단어를 먼저 생성해 주세요.')
+            raise HTTPException(409, '시작할 PDF를 먼저 선택해 주세요.')
         if 'data' in room and len(room['members']) > 1 and not room['ready'].is_set():
             raise HTTPException(409, '현재 방의 투표를 먼저 마쳐 주세요.')
         attempts[:] = [(t,u) for t,u in attempts if time.monotonic()-t < 86400]

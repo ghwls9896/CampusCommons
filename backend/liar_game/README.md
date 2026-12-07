@@ -1,10 +1,12 @@
 # 운영 라이어룸
 
-라이어룸에 착석하면 서버가 내 방 코드를 발급한다. 방장은 PDF를 선택하고 전체 또는 원하는 페이지를 지정하고 게임 시작을 한 번 누른다. PDF 근거가 있는 두 제시어를 자동으로 골라 여섯 NPC의 발언을 준비한 뒤 첫 발언을 표시한다. 친구는 처음부터 같은 코드로 들어와 기다릴 수 있다. NPC는 01~06번, 방장과 친구는 07~10번 중 실제로 앉은 의자를 사용한다. 이미 사용 중인 의자로 참가하면 빈 의자 번호를 안내한다. 방장 포함 최대 4명이 방장의 진행을 따르며, 발언 후 기록·채팅에서 토론하고 투표한다. 첫 투표 후 60초 또는 전원 투표 시 결과를 공개한다.
+라이어룸에 착석하면 서버가 내 방 코드를 발급한다. 방장은 PDF를 선택하고 전체 또는 원하는 페이지를 지정하고 게임 시작을 한 번 누른다. Gemma가 선택 범위의 본문에서 두 제시어와 각각의 쪽수·원문을 직접 고른다. 서버가 인용을 대조하고 여섯 NPC의 발언을 준비한 뒤 첫 발언을 표시한다. 친구는 처음부터 같은 코드로 들어와 기다릴 수 있다. NPC는 01~06번, 방장과 친구는 07~10번 중 실제로 앉은 의자를 사용한다. 이미 사용 중인 의자로 참가하면 빈 의자 번호를 안내한다. 방장 포함 최대 4명이 방장의 진행을 따르며, 발언 후 기록·채팅에서 토론하고 투표한다. 첫 투표 후 60초 또는 전원 투표 시 결과를 공개한다.
 
 기존 로비 서버의 /v1/liar/api 아래에서 계정 인증을 확인한다. 원본 PDF는 파싱 후 닫고 발췌문·방 상태는 단일 워커 메모리에 최대 1시간 보관한다. 서버 재시작 시 방이 사라진다. 한 번에 한 방씩 생성하며 다른 방에는 재시도 안내를 반환한다. 24시간당 서버 24회, 계정 8회 제한은 재시작 시 초기화된다.
 
 Modal 1.7.0으로 Tools/liar_game/modal_gemma.py를 배포한다. 무료 크레딧과 지출 상한을 확인하고 LIAR_FREE_UNTIL에 같은 월의 만료일(UTC)을 지정한다. L4 0~1대, 유휴 종료 10초, Volume 없음. Render에만 LIAR_FREE_UNTIL, LIAR_LLM_MODEL=gemma-4-E4B-it, LIAR_LLM_API_URL, LIAR_LLM_API_KEY를 설정한다. 인증값은 전용 프록시 ID와 비밀값을 콜론으로 연결한다. URL은 코드의 GEMMA_ENDPOINT와 정확히 일치해야 한다. 다른 모델로 자동 전환하지 않는다. 앱의 날짜·횟수 제한은 Modal의 청구 한도를 대체하지 않는다.
+
+Unity는 업로드 시 model_select=true를 보내고 /start에는 session_id만 보낸다. 긴 자료는 선택 범위에 걸쳐 발췌해 요청하고, 원문 검증 실패 시 한 번 더 시도한다. 스캔 이미지 OCR은 지원하지 않는다. 기존 클라이언트의 두 제시어 지정 요청도 지원한다.
 
 NPC별 독립 요청에 배정된 개념의 근거만 보낸다. 해설 생성과 사실 검토에는 두 근거를 함께 사용한다. 생성 결과에 사실 오류와 유사 발언이 생길 수 있다. 아래는 원본 개발 서버 설명이며 운영 Unity는 로비 주소만 사용한다.
 
@@ -30,7 +32,7 @@ NPC별 독립 요청에 배정된 개념의 근거만 보낸다. 해설 생성�
 | POST 경로 | 요청 | 성공 응답 |
 |---|---|---|
 | /api/upload | multipart 파일 필드 pdf | session_id, filename, pages, concepts, excerpt |
-| /api/start | session_id, first_concept, second_concept | round_id, names, total_turns, progress=1, lines |
+| /api/start | session_id (이전 클라이언트는 first_concept와 second_concept도 지정) | round_id, names, total_turns, progress=1, lines |
 | /api/next | session_id, round_id, progress | progress, done |
 | /api/vote | session_id, round_id, candidate | correct, chosen, chosen_name, liar, liar_name, concept, liar_concept, common_explanation, liar_explanation, difference |
 

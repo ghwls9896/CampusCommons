@@ -216,6 +216,39 @@ class UnityApiChecks(unittest.TestCase):
         self.assertTrue(result.json()["correct"])
         self.assertEqual(result.json()["concept"], "큐")
 
+    def test_model_selects_terms_only_at_start_and_must_cite_the_pdf(self):
+        with patch.object(service, "candidate_concepts", side_effect=AssertionError), patch.object(service, "llm_json") as ask:
+            uploaded = self.client.post("/api/upload?model_select=true", files={"pdf": ("study.pdf", self.pdf)})
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+            self.assertEqual(uploaded.json()["concepts"], [])
+            ask.assert_not_called()
+        body = {"session_id": uploaded.json()["session_id"]}
+        selection = {"a": {"term": "Stack", "passage": 1},
+                     "b": {"term": "Queue", "passage": 1}}
+        invented = {**selection, "a": {**selection["a"], "term": "Binary tree"}}
+        with patch.object(service, "llm_json", return_value=invented) as ask, patch.object(service, "prepare_dialogue") as dialogue:
+            self.assertEqual(self.client.post("/api/start", json=body).status_code, 422)
+            self.assertEqual(ask.call_count, 2)
+            dialogue.assert_not_called()
+        with patch.object(service, "llm_json", return_value=selection) as ask, patch.object(service, "prepare_dialogue", return_value=generated_round()) as dialogue:
+            started = self.client.post("/api/start", json=body)
+            self.assertEqual(started.status_code, 200, started.text)
+            self.assertEqual(started.json()["total_turns"], 6)
+            self.assertNotIn("concept", started.json())
+            self.assertIn("A Queue preserves arrival order.", ask.call_args.args[1])
+            words, evidence = dialogue.call_args.args[1:3], dialogue.call_args.args[3:5]
+            self.assertCountEqual(words, ["Stack", "Queue"])
+            self.assertNotIn(words[0], evidence[1])
+            self.assertNotIn(words[1], evidence[0])
+
+    def test_model_excerpts_keep_selected_page_numbers_and_bound_context(self):
+        pages = [("쪽별로 구분되는 예제와 학습 본문 " * 150) for _ in range(50)]
+        first, retry = [service.model_topics.page_excerpts(pages, 31, repeat) for repeat in (False, True)]
+        for sample in (first, retry):
+            self.assertTrue(all(31 <= n <= 80 for n in sample))
+            self.assertLessEqual(sum(len(v.encode()) for v in sample.values()), 6000)
+        self.assertNotEqual(list(first), list(retry))
+
     def test_requires_two_distinct_pdf_concepts(self):
         token = self.upload()
         for first, second in (("Stack", " stack "), ("Stack", "Graph")):

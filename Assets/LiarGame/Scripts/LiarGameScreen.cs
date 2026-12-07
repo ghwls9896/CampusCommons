@@ -460,8 +460,8 @@ namespace CampusCommons.LiarGame
             dialogueHud.SetActive(page == Page.Talk);
             bool votePending = page == Page.VotePending;
             loading.SetActive(page == Page.Loading || votePending);
-            loadingTitle.text = votePending ? "투표를 확인하고 있어요" : "PDF에서 제시어를 찾고 있어요";
-            loadingMessage.text = votePending ? "다른 참가자의 투표를 기다립니다. 최대 60초 후 공개됩니다." : "선택한 페이지에서 두 제시어를 고릅니다.";
+            loadingTitle.text = votePending ? "투표를 확인하고 있어요" : "PDF를 읽고 있어요";
+            loadingMessage.text = votePending ? "다른 참가자의 투표를 기다립니다. 최대 60초 후 공개됩니다." : "선택한 페이지의 본문을 읽습니다.";
             subtitleGroup.gameObject.SetActive(page is Page.Reveal or Page.AwaitResult);
             resultPrompt.transform.parent.gameObject.SetActive(CanConfirmResult());
             if (page != Page.Result) ApplyResultOpacity(1);
@@ -529,7 +529,7 @@ namespace CampusCommons.LiarGame
                 }
                 ActionButton(content, "게임 시작", StartFromPdf).interactable = !busy && !openingRoom && hostCode.Length > 0;
             }
-            Label(content, "텍스트 PDF · 최대 10 MB. 발언 생성 시 관련 발췌문이 Modal로 전송됩니다.", 18, Muted, preferredHeight: 56);
+            Label(content, "텍스트 PDF · 최대 10 MB. 제시어와 발언을 만들 때 선택한 범위의 본문 발췌가 Modal로 전송됩니다.", 18, Muted, preferredHeight: 56);
             RenderRoomCode(hostCode);
             Input(content, invite, "친구의 방 코드", value => invite = value);
             ActionButton(content, "친구 방에 참가", () => {
@@ -603,7 +603,7 @@ namespace CampusCommons.LiarGame
                 return;
             }
             page = Page.Loading;
-            RunRequest(() => backend.UploadPdf(pdf.Path, StartWithExtractedWords, Fail, first, last));
+            RunRequest(() => backend.UploadPdf(pdf.Path, StartFromUploadedPages, Fail, first, last));
         }
 
         private void Joined(LiarGameBackend.StartResponse room)
@@ -616,19 +616,12 @@ namespace CampusCommons.LiarGame
             Render();
         }
 
-        private void StartWithExtractedWords(LiarGameBackend.UploadResponse response)
+        private void StartFromUploadedPages(LiarGameBackend.UploadResponse response)
         {
             hostCode = response.code ?? hostCode;
-            var terms = response.concepts;
-            if (terms == null || terms.Length < 2)
-            {
-                Fail("선택한 범위에서 설명이 있는 제시어 두 개를 찾지 못했어요. 범위를 넓히거나 다른 PDF를 선택해 주세요.");
-                return;
-            }
-            // The server ranks candidates by evidence and removes aliases of the same concept.
-            loadingTitle.text = "NPC 발언을 준비하고 있어요";
-            loadingMessage.text = "준비가 끝나면 첫 발언이 시작됩니다.";
-            backend.StartGame(terms[0], terms[1], BeginRound, Fail);
+            loadingTitle.text = "Gemma가 게임을 준비하고 있어요";
+            loadingMessage.text = "PDF에서 두 제시어를 고르고 NPC의 첫 발언을 준비합니다.";
+            backend.StartGame(BeginRound, Fail);
         }
 
         private bool CanConfirmResult() => page == Page.AwaitResult
