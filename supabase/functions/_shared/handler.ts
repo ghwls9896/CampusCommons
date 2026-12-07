@@ -5,6 +5,11 @@ export interface Dependencies {
 }
 class InputError extends Error { constructor(public status:number,public code:string){super(code);} }
 function reply(data:unknown,status=200):Response {return Response.json(data,{status,headers:{'Cache-Control':'no-store'}});}
+export class RejectedIdentity extends Error {}
+export function authFailure(error: unknown): Response {
+ if (error instanceof RejectedIdentity) return reply({error:{code:'unauthorized'}},401);
+ return reply({error:{code:'service_unavailable'}},503);
+}
 export async function readBody(req:Request):Promise<Record<string,unknown>> {
  const reader=req.body?.getReader();if(!reader)throw new InputError(400,'invalid_request');
  let size=0;const parts:Uint8Array[]=[];
@@ -21,7 +26,7 @@ function keys(data:Record<string,unknown>,expected:string[]) {
 export function handler(kind:'account'|'progression',deps:Dependencies) {
  return async(req:Request):Promise<Response>=>{
   if(req.method!=='POST')return reply({error:{code:'method_not_allowed'}},405);
-  let userId:string;try{userId=await deps.authenticate(req);}catch{return reply({error:{code:'unauthorized'}},401);}
+  let userId:string;try{userId=await deps.authenticate(req);}catch(error){return authFailure(error);}
   if(kind==='progression')return reply({error:{code:'progression_not_enabled'}},409);
   try {
    const b=await readBody(req);
