@@ -101,6 +101,15 @@ namespace CampusCommons.LiarGame
             }), json => Accept(json, onSuccess, onError), onError));
         }
 
+        public void StartGame(Action<StartResponse> onSuccess, Action<string> onError)
+        {
+            if (!EnsureSession(onError)) return;
+            var json = JsonUtility.ToJson(new SessionRequest { session_id = SessionId });
+            StartCoroutine(PostJson("/api/start", json, value => Accept(value, onSuccess, onError), onError, 300));
+        }
+
+        [Serializable] private class SessionRequest { public string session_id; }
+
         internal int PhysicalSeat { get; set; }
         private string SeatQuery => PhysicalSeat >= 7 && PhysicalSeat <= 10 ? "?seat=" + PhysicalSeat : "";
 
@@ -290,7 +299,7 @@ namespace CampusCommons.LiarGame
                 yield break;
             }
 
-            var query = new System.Collections.Generic.List<string>();
+            var query = new System.Collections.Generic.List<string> { "model_select=true" };
             if (first > 0) query.Add($"start_page={first}&end_page={last}");
             if (HasSession && !Guest && string.IsNullOrEmpty(roundId))
                 query.Add("session_id=" + UnityWebRequest.EscapeURL(SessionId));
