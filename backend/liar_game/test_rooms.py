@@ -41,6 +41,8 @@ def test_two_players(monkeypatch):
                     headers={'test-player':uid, 'content-type':'application/pdf'})
             assert (await upload('b', query)).status_code == 403
             assert (await upload('a', dict(query, end_page=2))).status_code == 400
+            model_doc = await upload('a', dict(query, model_select='true'))
+            assert model_doc.is_success and model_doc.json()['concepts'] == []
             doc = await upload('a', query)
             assert doc.status_code == 200 and doc.json()['code'] == code
             assert doc.json()['session_id'] == waiting['session_id']

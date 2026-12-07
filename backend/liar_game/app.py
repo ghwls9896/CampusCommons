@@ -17,6 +17,8 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, PdfReadError
 
+from . import model_topics
+
 app = FastAPI(title="CampusCommons Unity Liar Game", openapi_url=None)
 MAX_SELECTED_PAGES = 1000
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -107,10 +109,10 @@ class Session:
 SESSIONS: dict[str, Session] = {}
 
 
-class StartRequest(BaseModel):
+class StartRequest(BaseModel, extra="forbid"):
     session_id: str
-    first_concept: str = Field(min_length=2, max_length=100)
-    second_concept: str = Field(min_length=2, max_length=100)
+    first_concept: str | None = Field(None, min_length=2, max_length=100)
+    second_concept: str | None = Field(None, min_length=2, max_length=100)
 
 
 class RoundRequest(BaseModel):
@@ -751,6 +753,22 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         tasks["common_explanation"] = "A의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["liar_explanation"] = "B의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["difference"] = "양쪽 풀이 예의 중간 수열 값이나 위치를 실제 숫자로 대조해. 알고리즘 일반론은 추측하지 마."
+    table_clues = {}
+    if config[2] == "gemma-4-E4B-it":
+        for index, key in enumerate(clue_keys):
+            source = source_b if index == liar else source_a
+            if "풀이표에서 직접 읽은 값:" not in source:
+                continue
+            rows = re.findall(r"(\d+)번째 수열의 첫 값은 ([-+]?\d+), 둘째 값은 ([-+]?\d+), 끝 값은 ([-+]?\d+)이다", source)
+            if len(rows) < 2:
+                continue
+            # The first row is often identical for both algorithms. Give each NPC
+            # one position in a subsequent row so its clue can distinguish the two traces.
+            row = rows[1 + index % (len(rows) - 1)]
+            position = index % 3
+            label = ("첫", "둘째", "끝")[position]
+            table_clues[key] = f"{row[0]}번째 수열의 {label} 값은 {row[position + 1]}이다."
+            tasks[key] += f" 확인할 표의 사실은 ‘{table_clues[key]}’야."
     sources = (f"{concept}\n{source_a}", f"{liar_concept}\n{source_b}")
     draft_sources = tuple(answer_pattern.sub("이 개념", source) for source in (source_a, source_b))
     confirmed = {}
@@ -794,7 +812,10 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             reference = draft_sources[int(index == liar)]
             angle = ("한 줄 요약", "행동과 결과", "작동 순서", "자료 속 활용 사례",
                      "성립 조건", "일상적인 풀이")[index]
-            if "풀이표에서 직접 읽은 값:" in reference:
+            if key in table_clues:
+                reference = table_clues[key]
+                angle = "제시된 한 가지 위치와 값만 그대로 말하기"
+            elif "풀이표에서 직접 읽은 값:" in reference:
                 angle = "풀이표 한 줄에서 첫째·둘째·끝 중 한 위치의 숫자를 그대로 들어 예시를 설명하는 것"
             prompt = (
                 f"[자료]\n{reference}\n[말투] {PERSONAS[index]}\n"
@@ -881,7 +902,7 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
 
 @app.post("/api/upload")
-def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page: int | None = None):
+def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page: int | None = None, model_select: bool = False):
     if not pdf.filename or not pdf.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "PDF 파일만 업로드할 수 있습니다.")
     raw = pdf.file.read(MAX_UPLOAD + 1)
@@ -910,7 +931,7 @@ def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page:
 
     analysis_started = perf_counter()
     try:
-        candidates = candidate_concepts(pages)
+        candidates = [] if model_select else candidate_concepts(pages)
     except (ValueError, re.error) as error:
         raise HTTPException(
             422, "PDF 텍스트는 읽었지만 제시어를 분석하지 못했어요. 다른 자료로 다시 시도해 주세요."
@@ -937,46 +958,88 @@ def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page:
     }
 
 
-@app.post('/api/start')
-def start(r: StartRequest):
-    uploaded = get_session(r.session_id)
+def distinct_names(uploaded, topics):
+    names = [{term, *aliases_for(uploaded.pages, term)} for term, _ in topics]
+    if {concept_key(n) for n in names[0]} & {concept_key(n) for n in names[1]}:
+        return None
+    return names[0] | names[1]
+
+
+def manual_topics(uploaded, r):
     first = " ".join(r.first_concept.split())
     second = " ".join(r.second_concept.split())
     if min(len(first), len(second)) < 2:
         raise HTTPException(400, '두 제시어를 각각 두 글자 이상 입력하세요.')
     first = uploaded.concept_labels.get(first, first)
     second = uploaded.concept_labels.get(second, second)
-    first_names = {first, *aliases_for(uploaded.pages, first)}
-    second_names = {second, *aliases_for(uploaded.pages, second)}
-    if {name.casefold() for name in first_names} & {name.casefold() for name in second_names}:
-        raise HTTPException(400, '서로 다른 두 제시어를 입력하세요.')
-
     first_evidence = evidence_for(uploaded.pages, first, second)
     second_evidence = evidence_for(uploaded.pages, second, first)
     if not first_evidence or not second_evidence:
         raise HTTPException(400, '두 제시어 모두 PDF에서 설명 근거를 찾을 수 있어야 합니다.')
+    return [(first, pdf_reference_text(uploaded.pages, first, second, first_evidence, uploaded.first_page)),
+            (second, pdf_reference_text(uploaded.pages, second, first, second_evidence, uploaded.first_page))]
+
+
+def cited_table(page, term, other):
+    # Only look up the model-selected term's own numbered exercise after selection.
+    headings = list(NUMBERED_EXERCISE.finditer(page))
+    for index, heading in enumerate(headings):
+        if not model_topics.mentions(term, heading[1]) or model_topics.mentions(other, heading[1]):
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(page)
+        facts = table_observations(page[heading.end():end])
+        if facts:
+            return facts
+    return ""
+
+
+def gemma_topics(uploaded, config):
+    deadline = perf_counter() + 110
+    for retry in (False, True):
+        remaining = deadline - perf_counter()
+        if remaining < 1:
+            break
+        try:
+            topics = model_topics.choose(config, uploaded.pages, uploaded.first_page, llm_json, retry, remaining, cited_table)
+        except ModelResponseError as exc:
+            if exc.reason not in ("response_length", "json_format"):
+                raise HTTPException(502, "Gemma 연결 설정을 확인해 주세요.") from exc
+            continue
+        if topics:
+            names = distinct_names(uploaded, topics)
+            if names:
+                return topics, names
+    raise HTTPException(422, "Gemma가 선택한 두 개념의 원문 근거를 확인하지 못했어요. 설명이 담긴 쪽을 지정해 다시 시도해 주세요.")
+
+
+@app.post('/api/start')
+def start(r: StartRequest):
+    uploaded = get_session(r.session_id)
+    if (r.first_concept is None) != (r.second_concept is None):
+        raise HTTPException(422, '두 제시어를 함께 지정하거나 모두 생략해 주세요.')
+    topics = manual_topics(uploaded, r) if r.first_concept is not None else None
+    names = distinct_names(uploaded, topics) if topics else None
+    if topics and not names:
+        raise HTTPException(400, '서로 다른 두 제시어를 입력하세요.')
     config = tuple(os.getenv(key, '').strip() for key in [
         'LIAR_LLM_API_URL', 'LIAR_LLM_API_KEY', 'LIAR_LLM_MODEL'
     ])
     if not config[0] or not config[2]:
         raise HTTPException(503, 'AI 연결 설정이 필요합니다. LLM을 연결한 게임 서버를 실행하세요.')
 
-    answer_pattern = re.compile("|".join(
-        term_pattern(term).pattern for term in sorted(first_names | second_names, key=len, reverse=True)
-    ), re.IGNORECASE)
-    topics = ((first, first_evidence), (second, second_evidence))
-    common_index = secrets.randbelow(len(topics))
-    concept, evidence = topics[common_index]
-    liar_concept, liar_evidence = topics[1 - common_index]
-    liar = secrets.randbelow(len(NAMES))
-    source_a = pdf_reference_text(uploaded.pages, concept, liar_concept, evidence, uploaded.first_page)
-    source_b = pdf_reference_text(uploaded.pages, liar_concept, concept, liar_evidence, uploaded.first_page)
     with uploaded.lock:
         if uploaded.preparing:
             raise HTTPException(409, '발언을 생성 중입니다.')
         uploaded.preparing = True
 
     try:
+        if topics is None:
+            topics, names = gemma_topics(uploaded, config)
+        answer_pattern = re.compile("|".join(term_pattern(term).pattern for term in sorted(names, key=len, reverse=True)), re.IGNORECASE)
+        common_index = secrets.randbelow(2)
+        concept, source_a = topics[common_index]
+        liar_concept, source_b = topics[1 - common_index]
+        liar = secrets.randbelow(len(NAMES))
         lines, comparison = prepare_dialogue(
             config, concept, liar_concept, source_a, source_b, liar, answer_pattern
         )
