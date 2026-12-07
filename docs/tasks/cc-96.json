@@ -1,0 +1,19 @@
+{
+  "id": "cc-96",
+  "title": "퀴즈룸 승패 연출 main 통합",
+  "owner": "HIGHCHOI",
+  "branch": "feat/cc-96-quiz-finale",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/96",
+  "scope": [
+    "Assets/QuizRoom/",
+    "Assets/Account/Scripts/AccountView.cs",
+    "Assets/Multiplayer/LibraryLobby.cs",
+    "Assets/Multiplayer/LobbyAvatars.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 QuizRoomTest",
+    "main 대비 팀 작업 범위 검사"
+  ]
+}

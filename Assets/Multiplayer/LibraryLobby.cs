@@ -238,6 +238,8 @@ namespace CampusCommons.Multiplayer
             return rect;
         }
 
+        internal Transform QuizSeatVisual(Vector3 seat, string nickname) => avatars.SeatedVisual(seat, nickname);
+
         internal void DrawVisibleNameplates(Action<Vector2, string, int> draw)
         {
             if (visiting && selfId != null && InSharedSpace())

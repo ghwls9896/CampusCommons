@@ -126,6 +126,9 @@ namespace CampusCommons.Quiz
             return null;
         }
 
+        internal Vector3 BoardCenter => page.position;
+        internal void ShowWriting(bool show) => page.gameObject.SetActive(show);
+
         internal void Frame(Camera view)
         {
             float halfHeight = Mathf.Max(PageHeight, PageWidth / Mathf.Max(.1f, view.aspect)) * .54f * page.lossyScale.y;

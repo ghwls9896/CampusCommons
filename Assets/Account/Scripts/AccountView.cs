@@ -190,6 +190,13 @@ namespace CampusCommons.Account
    Color contentTint = GUI.contentColor;
    GUI.color = GUI.contentColor = Color.white;
    var profile = gate.Session.Profile;
+   if (localPlayer && localPlayer.TryGetComponent<CampusCommons.Quiz.QuizRoom>(out var quiz) &&
+       quiz.DrawFinaleNames(DrawRemoteNameplate))
+   {
+    GUI.color = tint;
+    GUI.contentColor = contentTint;
+    return;
+   }
    if (profile != null && localPlayer && localPlayer.TryGetNameplateScreenPoint(out Vector2 point))
    {
     var study = LobbyStudyWebcam.Instance;
