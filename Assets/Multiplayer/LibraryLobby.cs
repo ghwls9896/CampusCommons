@@ -3,7 +3,6 @@ using System.IO;
 using System.Threading.Tasks;
 using CampusCommons.Account;
 using CampusCommons.GrandLibrary;
-using CampusCommons.TeamProgression;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -17,13 +16,12 @@ namespace CampusCommons.Multiplayer
         LobbyChannel connection;
         AccountGate gate;
         Player player;
-        string user, nickname, selfId, status;
+        string user, selfId, status;
         LobbyPeer[] roster;
         Portal.Space visibleSpace;
         bool visiting, blocked, firstEntrance, enteringWorld;
         float retryAt, nextSample, retryDelay;
         long revision;
-        int profileLevel;
         GUIStyle statusStyle;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -55,8 +53,6 @@ namespace CampusCommons.Multiplayer
             {
                 ForgetAccount();
                 user = profile.user_id;
-                nickname = profile.nickname;
-                profileLevel = profile.level;
             }
             if (!player && SceneManager.GetActiveScene().path == LibraryScene)
                 player = FindAnyObjectByType<Player>();
@@ -75,13 +71,6 @@ namespace CampusCommons.Multiplayer
                 return;
             }
             if (!avatars.Bind(player)) return;
-            if (nickname != profile.nickname || profileLevel != profile.level)
-            {
-                LeaveVisit(); // The server reads both public profile fields on admission.
-                nickname = profile.nickname;
-                profileLevel = profile.level;
-            }
-
             if (roster != null && visibleSpace != player.currentSpace)
                 ShowRoom();
             visiting = true;
@@ -90,9 +79,7 @@ namespace CampusCommons.Multiplayer
             if (selfId != null && Time.unscaledTime >= nextSample)
             {
                 nextSample = Time.unscaledTime + .101f;
-                var inventory = CosmeticEquipmentState.Instance;
-                int rewards = connection.SupportsBackRewards && inventory ? inventory.SharedBackRewards : 0;
-                connection.Publish(avatars.Sample(), connection.SupportsAppearance ? avatars.SampleAppearance() : null, rewards);
+                connection.Publish(avatars.Sample(), connection.SupportsAppearance ? avatars.SampleAppearance() : null, profile);
             }
             avatars.Tick();
         }
@@ -202,7 +189,7 @@ namespace CampusCommons.Multiplayer
         {
             LeaveVisit();
             player = null;
-            user = nickname = status = null;
+            user = status = null;
             blocked = false;
             firstEntrance = enteringWorld = true;
         }

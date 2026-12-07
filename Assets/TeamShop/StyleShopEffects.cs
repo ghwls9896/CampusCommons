@@ -12,6 +12,7 @@ namespace CampusCommons.TeamShop
         // LibraryAvatarPreview renders only layer 2 (Ignore Raycast).
         // SHOP effect sprites must use the same layer as the avatar meshes
         // to appear in the MY CHARACTER inventory preview camera.
+        public const string RootName = "CC Style Shop FX";
         private const int AvatarPreviewLayer = 2;
         private readonly Transform model;
         private readonly Transform root;
@@ -29,17 +30,17 @@ namespace CampusCommons.TeamShop
         private bool hasStepPosition;
         private bool disposed;
 
-        public StyleShopEffects(Transform avatarModel)
+        public StyleShopEffects(Transform avatarModel, int layer = AvatarPreviewLayer)
         {
             model = avatarModel;
-            var host = new GameObject("CC Style Shop FX");
-            host.layer = AvatarPreviewLayer;
+            var host = new GameObject(RootName);
+            host.layer = layer;
             root = host.transform;
             root.SetParent(model, false);
 
             // Do not parent footprints to the moving player: steps must remain on the floor.
             footprintRoot = new GameObject("CC Style Shop Footprints").transform;
-            footprintRoot.gameObject.layer = AvatarPreviewLayer;
+            footprintRoot.gameObject.layer = layer;
 
             generatedSprites[0] = MakeSprite(0);
             generatedSprites[1] = MakeSprite(1);
@@ -79,7 +80,12 @@ namespace CampusCommons.TeamShop
             (starGroup.activeSelf ? 1 : 0) | (heartGroup.activeSelf ? 2 : 0) |
             (footprintGroup.activeSelf ? 4 : 0) | (bubbleGroup.activeSelf ? 8 : 0) : 0;
 
-        // Parameter order intentionally matches the original StyleShopRuntime.Apply call.
+        // The account ledger assigns these bits to stars, hearts, footprints, and bubbles.
+        public void ApplyMask(int mask)
+        {
+            Apply((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+        }
+
         public void Apply(bool starOn, bool heartOn, bool footprintsOn, bool bubblesOn)
         {
             if (!IsValid) return;
@@ -198,7 +204,11 @@ namespace CampusCommons.TeamShop
             if (disposed) return;
             disposed = true;
             if (root) Object.Destroy(root.gameObject);
-            if (footprintRoot) Object.Destroy(footprintRoot.gameObject);
+            if (footprintRoot)
+            {
+                footprintRoot.gameObject.SetActive(false);
+                Object.Destroy(footprintRoot.gameObject);
+            }
             for (int i = 0; i < generatedSprites.Length; i++)
             {
                 if (generatedSprites[i]) Object.Destroy(generatedSprites[i]);
@@ -209,7 +219,7 @@ namespace CampusCommons.TeamShop
         private static GameObject NewChild(Transform parent, string name)
         {
             var child = new GameObject(name);
-            child.layer = AvatarPreviewLayer;
+            child.layer = parent.gameObject.layer;
             child.transform.SetParent(parent, false);
             return child;
         }

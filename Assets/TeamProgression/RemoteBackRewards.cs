@@ -13,7 +13,7 @@ namespace CampusCommons.TeamProgression
         float seatBlend;
         bool seated;
 
-        internal void Apply(int mask, bool sitting, Transform rig = null)
+        internal void Apply(int mask, bool sitting, Transform rig)
         {
             seated = sitting;
             var next = (LevelReward)mask;

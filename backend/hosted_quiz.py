@@ -1,4 +1,8 @@
-"""Use the project's existing Render quiz service for a loopback match."""
+"""Authenticated calls to the project's fixed quiz service endpoints."""
+import asyncio
+import os
+import time
+
 import httpx
 
 from quiz import AnswerSubmission, QuizError, validate_grades, validate_quiz
@@ -45,9 +49,14 @@ class HostedQuiz:
             'busy': '퀴즈 서버가 다른 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.',
             'daily_limit': '오늘 퀴즈 서버의 AI 사용 한도에 도달했습니다.',
             'quota_exceeded': 'Gemini 사용 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.',
-            'insufficient_material': '세 단계 문제를 만들 수 있는 학습 내용이 있는 PDF를 선택해 주세요.',
+            'insufficient_material': '자료가 부족합니다. 학습 내용이 충분한 PDF를 선택해 주세요.',
             'unauthorized': '퀴즈 서버 연결 설정을 확인해 주세요.',
+            'provider_payload_too_large': 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.',
+            'provider_invalid_request': 'AI가 요청 형식을 처리하지 못했습니다. 문제가 반복되면 서버 관리자에게 알려 주세요.',
+            'provider_unavailable': 'AI 서비스가 요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.',
             'provider_access': '퀴즈 서버의 AI 사용 권한을 확인해 주세요.',
+            'provider_region': 'Gemini가 서버의 접속 지역을 허용하지 않습니다. 서버 관리자에게 알려 주세요.',
+            'provider_precondition': '서버 관리자가 Gemini 프로젝트의 이용 조건을 확인해야 합니다.',
             'model_unavailable': '퀴즈 서버에 설정된 모델을 사용할 수 없습니다.',
             'server_configuration': '퀴즈 서버의 출제 설정을 확인해 주세요.',
         }
@@ -72,7 +81,51 @@ class HostedQuiz:
             quiz['target_level'] = applied
         return quiz
 
+    async def escape(self, pdf, difficulty, client):
+        return await self._post(client, '/v1/escape/quizzes', params={'difficulty': difficulty},
+                                headers={'Content-Type': 'application/pdf'}, content=pdf, timeout=240)
+
     async def grade(self, answers: list[AnswerSubmission], client: httpx.AsyncClient):
         payload = {'answers': [answer.model_dump() for answer in answers]}
         response = await self._post(client, '/v1/quizzes/grade', json=payload, timeout=120)
         return validate_grades(response, answers)
+
+
+class OregonQuiz(HostedQuiz):
+    ORIGIN = 'https://campuscommons-quiz-oregon.onrender.com'
+
+    def __init__(self, access_token):
+        super().__init__(access_token)
+        self.last_wake = float('-inf')
+        self.waking = None
+
+    def wake_on_entry(self):
+        now = time.monotonic()
+        if now - self.last_wake < 300 or (self.waking and not self.waking.done()):
+            return
+        self.last_wake = now
+        self.waking = asyncio.create_task(self._wake())
+
+    async def _wake(self):
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.get(self.ORIGIN + '/healthz', timeout=75, follow_redirects=False)
+        except httpx.RequestError:
+            pass  # The actual generation request can independently wake the relay.
+
+    async def _post(self, client, path, **kwargs):
+        # Only a blank, authenticated reservation reaches the durable daily counter.
+        token = os.getenv('QUIZ_WORKER_TOKEN', '')
+        if not token:
+            raise QuizError('server_configuration', '무료 한도 확인 설정을 점검해 주세요.', 503)
+        try:
+            reserved = await client.post('https://campuscommons-quiz-ai.legendimgod1.workers.dev/reserve',
+                                         headers={'Authorization': 'Bearer ' + token},
+                                         follow_redirects=False, timeout=10)
+        except httpx.RequestError as exc:
+            raise QuizError('budget_unavailable', '무료 한도를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.', 503) from exc
+        if reserved.status_code == 429:
+            raise QuizError('daily_limit', '오늘의 AI 요청 30회를 사용했습니다. 한국 시간 오전 9시에 초기화됩니다.', 429)
+        if reserved.status_code != 204:
+            raise QuizError('budget_unavailable', '무료 한도를 확인할 수 없습니다. 관리자에게 알려 주세요.', 503)
+        return await super()._post(client, path, **kwargs)

@@ -84,7 +84,7 @@ class Generation(BaseModel):
     questions: list[Question] = Field(max_length=3)
 
 
-def pdf_page_count(data: bytes) -> int:
+def read_pdf(data: bytes) -> tuple[PdfReader, int]:
     if not data.startswith(b'%PDF-'):
         raise QuizError('invalid_pdf', '올바른 PDF 파일을 선택해 주세요.')
     try:
@@ -94,11 +94,15 @@ def pdf_page_count(data: bytes) -> int:
         pages = len(reader.pages)
         if pages == 0:
             raise ValueError('empty PDF')
-        return pages
+        return reader, pages
     except QuizError:
         raise
     except Exception as exc:
         raise QuizError('invalid_pdf', 'PDF를 읽을 수 없습니다. 파일을 다시 저장해 주세요.') from exc
+
+
+def pdf_page_count(data: bytes) -> int:
+    return read_pdf(data)[1]
 
 
 def validate_pdf(data: bytes) -> int:
@@ -153,7 +157,7 @@ def copy_note_object(value, writer: PdfWriter, memo: dict, seen=frozenset()):
 
 
 def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[bytes, int, int, int]:
-    total = pdf_page_count(data)
+    reader, total = read_pdf(data)
     if start is None and end is None:
         first, last = 1, total
     elif start is None or end is None or not re.fullmatch(r'[0-9]+', start) or not re.fullmatch(r'[0-9]+', end):
@@ -169,7 +173,6 @@ def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[b
         raise QuizError('page_range_too_large', '한 번에 선택할 수 있는 범위는 1000페이지까지입니다.')
     if first == 1 and last == total:
         return data, total, first, last
-    reader = PdfReader(io.BytesIO(data))
     writer = PdfWriter()
     note_types={'/Text','/FreeText','/Highlight','/Underline','/Squiggly','/StrikeOut',
                 '/Ink','/Line','/Square','/Circle','/Polygon','/PolyLine','/Caret','/Stamp'}
@@ -334,14 +337,35 @@ async def request_gemini(body: dict,api_key: str,model: str,client: httpx.AsyncC
     except httpx.RequestError as exc:
         logger.warning('Gemini connection failed (%s)', type(exc).__name__)
         raise QuizError('provider_unavailable', 'AI 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.', 502) from exc
+    if response.is_error:
+        # Keep documents, keys and upstream error bodies out of logs.
+        logger.warning("Gemini generateContent returned HTTP %d (model=%s)", response.status_code, model)
     if response.status_code == 429:
         raise QuizError('quota_exceeded', 'Gemini 무료 요청 또는 토큰 한도에 도달했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.', 429)
     if response.status_code in (401, 403):
         raise QuizError('provider_access', '서버 관리자가 Gemini API 키와 모델 사용 권한을 확인해야 합니다.', 503)
     if response.status_code == 404:
         raise QuizError('model_unavailable', '서버의 Gemini 모델을 사용할 수 없습니다. 관리자에게 문의해 주세요.', 503)
+    if response.status_code == 413:
+        raise QuizError('provider_payload_too_large', 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.', 413)
+    if response.status_code in (400, 422):
+        try:
+            error = response.json().get('error')
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, dict):
+            if error.get('status') == 'FAILED_PRECONDITION':
+                message = str(error.get('message', '')).lower()
+                if any(term in message for term in ('location', 'country', 'region')):
+                    logger.warning('Gemini refused the server region')
+                    raise QuizError('provider_region', 'Gemini가 서버의 접속 지역을 허용하지 않습니다. 서버 관리자에게 알려 주세요.', 503)
+                raise QuizError('provider_precondition', '서버 관리자가 Gemini 프로젝트의 이용 조건을 확인해야 합니다.', 503)
+            details = error.get('details')
+            if isinstance(details, list) and any(isinstance(item, dict) and item.get('reason') == 'API_KEY_INVALID' for item in details):
+                raise QuizError('provider_access', '서버 관리자가 Gemini API 키를 확인해야 합니다.', 503)
+        raise QuizError('provider_invalid_request', 'AI가 요청 형식을 처리하지 못했습니다. 문제가 반복되면 서버 관리자에게 알려 주세요.', 502)
     if response.status_code >= 400:
-        raise QuizError('provider_unavailable', 'AI가 자료를 처리하지 못했습니다. 더 작은 PDF로 다시 시도해 주세요.', 502)
+        raise QuizError('provider_unavailable', 'AI 서비스가 요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', 502)
     try:
         candidate = response.json()['candidates'][0]
         if candidate.get('finishReason') != 'STOP':
