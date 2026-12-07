@@ -84,7 +84,7 @@ def test_four_stable_seats_per_invitation():
             async def seats(uid):
                 return (await post('seats', uid, session_id=sid)).json()
             for index, uid in enumerate(['H','A','B',last]):
-                assert await seats(uid) == dict(own_seat=index+7, names=['H','A','B',last])
+                assert await seats(uid) == dict(own_seat=index+7, host_seat=7, names=['H','A','B',last])
             assert (await post('seats', outside, session_id=sid)).status_code == 403
             # Rejoining the same room updates the visit and preserves the seat.
             assert (await post('join','A',code=code,visit='new')).is_success
@@ -103,9 +103,21 @@ def test_four_stable_seats_per_invitation():
                 assert started.is_success
             assert (await post('join','fifth',code=code)).status_code == 409
             for number, uid in enumerate(['H',outside,'B',last],7):
-                assert await seats(uid) == dict(own_seat=number,names=['H',outside,'B',last])
-            separate = (await post('room', 'other')).json()
-            assert (await post('seats','other', session_id=separate['session_id'])).json()['names'] == ['other','','','']
+                assert await seats(uid) == dict(own_seat=number,host_seat=7,names=['H',outside,'B',last])
+            separate = (await post('room?seat=10', 'other')).json()
+            other_sid, other_code = separate['session_id'], separate['code']
+            assert (await post('join?seat=7','A',code=other_code)).is_success
+            attempts = await asyncio.gather(*(post('join?seat=9',who,code=other_code) for who in ('P','Q')))
+            assert sorted(r.status_code for r in attempts) == [200, 409]
+            winner = 'P' if attempts[0].is_success else 'Q'
+            assert (await post('join?seat=10','visitor',code=other_code)).status_code == 409
+            assert (await post('join?seat=8','visitor',code=other_code)).is_success
+            assert (await post('join?seat=8','A',code=other_code)).is_success
+            for index, who in enumerate(['A','visitor',winner,'other'], 7):
+                state = (await post('seats',who,session_id=other_sid)).json()
+                assert state == dict(own_seat=index,host_seat=10,names=['A','visitor',winner,'other'])
+            assert (await post('room?seat=6','another')).status_code == 422
+
     asyncio.run(run())
 
 

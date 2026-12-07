@@ -100,9 +100,12 @@ namespace CampusCommons.LiarGame
             }), json => Accept(json, onSuccess, onError), onError));
         }
 
+        internal int PhysicalSeat { get; set; }
+        private string SeatQuery => PhysicalSeat >= 7 && PhysicalSeat <= 10 ? "?seat=" + PhysicalSeat : "";
+
         public void OpenRoom(Action<StartResponse> success, Action<string> failure)
         {
-            StartCoroutine(PostJson("/api/room", "{}", json => {
+            StartCoroutine(PostJson("/api/room" + SeatQuery, "{}", json => {
                 var room = JsonUtility.FromJson<StartResponse>(json);
                 if (string.IsNullOrEmpty(room?.session_id) || string.IsNullOrEmpty(room.code))
                 {
@@ -117,7 +120,7 @@ namespace CampusCommons.LiarGame
             }, failure));
         }
 
-        [Serializable] internal class SeatMap { public int own_seat; public string[] names; }
+        [Serializable] internal class SeatMap { public int own_seat, host_seat; public string[] names; }
         [Serializable] private class SeatVisit { public string session_id, visit; }
         private readonly string visitId = Guid.NewGuid().ToString("N");
         internal event Action<SeatMap> SeatsChanged;
@@ -150,7 +153,7 @@ namespace CampusCommons.LiarGame
         [Serializable] private class Invitation { public string code, visit; }
         public void Join(string code, Action<StartResponse> onSuccess, Action<string> onError)
         {
-            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim(), visit = visitId }),
+            StartCoroutine(PostJson("/api/join" + SeatQuery, JsonUtility.ToJson(new Invitation { code = code.Trim(), visit = visitId }),
                 json => Accept(json, onSuccess, onError), onError));
         }
 
