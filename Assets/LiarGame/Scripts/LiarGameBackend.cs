@@ -121,7 +121,7 @@ namespace CampusCommons.LiarGame
             }, failure));
         }
 
-        [Serializable] internal class SeatMap { public int own_seat, host_seat; public string[] names; }
+        [Serializable] internal class SeatMap { public int own_seat, host_seat; public string[] names; public int[] levels; }
         [Serializable] private class SeatVisit { public string session_id, visit; }
         private readonly string visitId = Guid.NewGuid().ToString("N");
         internal event Action<SeatMap> SeatsChanged;

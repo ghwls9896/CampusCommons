@@ -20,7 +20,8 @@ namespace CampusCommons.LiarGame
         private GameObject avatarPrefab;
         private Camera roomCamera;
         private Seat occupied;
-        private int hostSeat;
+        private int hostSeat, ownSeat;
+        private int[] seatLevels;
         private Player player;
         private LiarGameScreen sessionPrefab;
         private LiarGameScreen session;
@@ -139,25 +140,49 @@ namespace CampusCommons.LiarGame
                 }};
                 guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, true);
             }
+            ownSeat = map.own_seat;
+            seatLevels = map.levels;
             hostSeat = map.host_seat;
             seatNames = map.names;
         }
 
+        internal bool DrawNameplates(Action<Vector2, string, int> draw)
+        {
+            if (!session || !player || !roomCamera) return false;
+            for (int i = 0; i < seatNames.Length; i++)
+            {
+                if (string.IsNullOrEmpty(seatNames[i])) continue;
+                Vector2 point;
+                if (i + 7 == ownSeat)
+                {
+                    if (!player.TryGetNameplateScreenPoint(roomCamera, out point)) continue;
+                }
+                else
+                {
+                    if (guests[i] == null) continue;
+                    var p = roomCamera.WorldToScreenPoint(guests[i].NameAnchor);
+                    if (p.z <= roomCamera.nearClipPlane || p.x < 0 || p.x > Screen.width ||
+                        p.y < 0 || p.y > Screen.height) continue;
+                    point = new Vector2(p.x, Screen.height - p.y);
+                }
+                string label = i + 7 == hostSeat ? "방장 · " + seatNames[i] : seatNames[i];
+                draw(point, label, seatLevels?.Length == 4 ? seatLevels[i] : 0);
+            }
+            return true;
+        }
+
         private void OnGUI()
         {
-            if (!WorldReady || chairs == null || chairs.Length != 10) return;
+            if (session || !WorldReady || chairs == null || chairs.Length != 10) return;
             if (!player) player = FindAnyObjectByType<Player>();
             if (!player || player.currentSpace != Portal.Space.Mafia) return;
-            var cam = session ? roomCamera : Camera.main;
+            var cam = Camera.main;
             if (!cam) return;
-            for (int i = 0; i < 4; i++)
+            for (int i = 6; i < chairs.Length; i++)
             {
-                string name = seatNames[i];
-                if (session && string.IsNullOrEmpty(name)) continue;
-                Vector3 point = cam.WorldToScreenPoint(chairs[i + 6].transform.position + Vector3.up * (session ? 1.65f : .55f));
-                if (point.z <= cam.nearClipPlane) continue;
-                string caption = session ? (i + 7 == hostSeat ? "방장 · " : "") + name : $"플레이어 좌석 {i + 7}";
-                GUI.Box(new Rect(point.x - 65, Screen.height - point.y - 20, 130, 22), caption);
+                Vector3 point = cam.WorldToScreenPoint(chairs[i].transform.position + Vector3.up * .55f);
+                if (point.z > cam.nearClipPlane)
+                    GUI.Box(new Rect(point.x - 65, Screen.height - point.y - 20, 130, 22), $"플레이어 좌석 {i + 1}");
             }
         }
 

@@ -161,6 +161,15 @@ class UnityApiChecks(unittest.TestCase):
         self.assertEqual(no_concepts.json()["concepts"], [])
         self.assertIn(no_concepts.json()["session_id"], service.SESSIONS)
 
+    def test_slide_titles_use_wrapped_bullets_on_their_own_pages(self):
+        pages = ["공통 강의 머리말\n분할 (Partition)\n➢ 주어진 집합을 합이 같은\n두 부분 집합으로 분리",
+                 "공통 강의 머리말\n정점 커버 (Vertex Cover)\n➢ 그래프의 모든 간선에 닿는\n최소 정점 집합 선택"]
+        self.assertEqual([x.name for x in service.candidate_concepts(pages)], ["분할", "정점 커버"])
+        ref = service.pdf_reference_text(pages, "정점 커버", "분할", [], 10)
+        self.assertIn("11쪽", ref)
+        self.assertIn("최소 정점", ref)
+        self.assertNotIn("부분 집합", ref)
+
     def test_numbered_examples_use_only_their_own_answer(self):
         pages = ["1. 다음 입력에 대해 버블 정렬이 수행되는 과정을 보이자.\n"
                  "시작 4 1 3 / PASS 1: 1 3 4 / PASS 2: 변동 없음\n"
