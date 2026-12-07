@@ -170,9 +170,33 @@ def test_account_equipment_and_level_reach_stationary_peers_late_join_and_reconn
         assert equipment(again['players']) == {again['self_id']: (15, 0)}
 
 
-def test_client_cannot_publish_an_equipment_mask(live_lobby, accounts):
+def test_shop_effects_update_stationary_peers_late_join_and_reconnect(live_lobby, accounts):
+    first, second, late_token = (accounts.issue(n) for n in (1, 2, 3))
+    accounts.profiles[first]['shop_fx_mask'] = 5
+
+    def effects(players):
+        return {p['id']: p.get('shop_fx_mask', 0) for p in players}
+
+    with join(live_lobby, first) as (a, aw), join(live_lobby, second) as (b, bw):
+        aid, bid = aw['self_id'], bw['self_id']
+        assert effects(bw['players']) == {aid: 5, bid: 0}
+        accounts.profiles[first]['shop_fx_mask'] = 15
+        a.send(json.dumps({'type': 'profile_changed'}))
+        wait_roster(b, lambda players: effects(players) == {aid: 15, bid: 0})
+        with join(live_lobby, late_token) as (_, late):
+            assert effects(late['players'])[aid] == 15
+        accounts.profiles[first]['shop_fx_mask'] = 0
+        a.send(json.dumps({'type': 'profile_changed'}))
+        wait_roster(b, lambda players: effects(players).get(aid) == 0)
+    accounts.profiles[first]['shop_fx_mask'] = 10
+    with join(live_lobby, first) as (_, again):
+        assert effects(again['players']) == {again['self_id']: 10}
+
+
+@pytest.mark.parametrize('field, value', [('mask', 2047), ('shop_fx_mask', 15)])
+def test_client_cannot_publish_an_equipment_mask(live_lobby, accounts, field, value):
     with join(live_lobby, accounts.issue(1)) as (peer, _):
-        peer.send(json.dumps({'type': 'profile_changed', 'mask': 2047}))
+        peer.send(json.dumps({'type': 'profile_changed', field: value}))
         assert_close(peer, 1008, 'invalid_move')
 
 
@@ -256,7 +280,8 @@ def test_token_expiry_and_denial_never_keep_seats(live_lobby, accounts):
     httpx.Response(503), httpx.Response(429), httpx.Response(403), httpx.Response(200, text='unavailable'),
     httpx.Response(200, json={'nickname': '학생', 'user_id': 'bad'}),
     *(httpx.Response(200, json={'nickname': '학생', 'user_id': str(UUID(int=1)), **extra})
-      for extra in ({}, {'level': 0}, {'level': 16}, {'level': True}, {'level': '12'})),
+      for extra in ({}, {'level': 0}, {'level': 16}, {'level': True}, {'level': '12'},
+                    {'level': 1, 'shop_fx_mask': 16}, {'level': 1, 'shop_fx_mask': True})),
 ])
 def test_account_service_errors_are_retryable_and_quiz_remains_available(accounts, response):
     transport = httpx.MockTransport(lambda _: response)

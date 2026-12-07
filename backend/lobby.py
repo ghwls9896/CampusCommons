@@ -33,6 +33,7 @@ class Account:
     expires_at: int
     level: int
     equipped_mask: int = 0
+    shop_fx_mask: int = 0
 
 
 async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) -> Account:
@@ -64,6 +65,9 @@ async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) 
         if type(level) is not int or not 1 <= level <= 15:
             raise ValueError
         mask = profile.get('equipped_mask', 0)
+        shop_fx = profile.get('shop_fx_mask', 0)
+        if type(shop_fx) is not int or not 0 <= shop_fx < 1 << 4:
+            raise ValueError
         if type(mask) is not int or not 0 <= mask < 1 << 11:
             raise ValueError
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -80,7 +84,7 @@ async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) 
     except (ValueError, TypeError, KeyError) as exc:
         raise LobbyClose(4401, 'unauthorized') from exc
     return Account(user_id=user_id, nickname=nickname, expires_at=expires, level=level,
-                   equipped_mask=mask & ((1 << max(0, level - 4)) - 1))
+                   equipped_mask=mask & ((1 << max(0, level - 4)) - 1), shop_fx_mask=shop_fx)
 
 
 Coordinate = Annotated[float, Field(ge=-10000, le=10000, allow_inf_nan=False)]
@@ -136,6 +140,8 @@ class Member:
             state['appearance'] = self.appearance.model_dump(exclude={'type'})
         if self.account.equipped_mask:
             state['back_rewards'] = self.account.equipped_mask
+        if self.account.shop_fx_mask:
+            state['shop_fx_mask'] = self.account.shop_fx_mask
         return state
 
 
