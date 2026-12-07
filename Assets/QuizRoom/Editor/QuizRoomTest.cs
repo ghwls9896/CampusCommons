@@ -179,7 +179,7 @@ namespace CampusCommons.Quiz.Editor
                     }
                     if (stage) return;
                     var labels = board.GetComponentsInChildren<UnityEngine.UI.Text>().Select(t => t.text).ToArray();
-                    Check(labels.Any(t => t.Contains("경기 XP 61")) && labels.Contains("계정 경험치 +8 XP") &&
+                    Check(labels.Any(t => t.Contains("경기 XP 61")) && labels.Any(t => t.StartsWith("계정 경험치 +8 XP · ") && t.Contains("코인")) &&
                         labels.Any(t => t.Contains("41.25%") && t.Contains("15.0초") && t.Contains("+11 XP")),
                         "The board should show precise per-question accuracy, time and XP");
                     Check(player.RequestRoomExit() && player.CancelRoomExit(), "Exit cancellation failed");
