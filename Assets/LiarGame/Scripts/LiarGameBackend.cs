@@ -64,7 +64,8 @@ namespace CampusCommons.LiarGame
         {
             public int[] counts;
             public bool correct, late;
-            public int chosen;
+            public int chosen, account_xp;
+            public string reward_status;
             public string chosen_name;
             public int liar;
             public string liar_name;
@@ -86,9 +87,9 @@ namespace CampusCommons.LiarGame
         [Serializable] private class VoteBody { public string session_id; public string round_id; public int candidate; }
         [Serializable] private class ErrorBody { public string detail; }
 
-        public void UploadPdf(string filePath, Action<UploadResponse> onSuccess, Action<string> onError)
+        public void UploadPdf(string filePath, Action<UploadResponse> onSuccess, Action<string> onError, int first = 0, int last = 0)
         {
-            StartCoroutine(UploadPdfRoutine(filePath, onSuccess, onError));
+            StartCoroutine(UploadPdfRoutine(filePath, onSuccess, onError, first, last));
         }
 
         public void StartGame(string firstConcept, string secondConcept, Action<StartResponse> onSuccess, Action<string> onError)
@@ -202,7 +203,7 @@ namespace CampusCommons.LiarGame
             return false;
         }
 
-        private IEnumerator UploadPdfRoutine(string filePath, Action<UploadResponse> onSuccess, Action<string> onError)
+        private IEnumerator UploadPdfRoutine(string filePath, Action<UploadResponse> onSuccess, Action<string> onError, int first, int last)
         {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
@@ -215,9 +216,9 @@ namespace CampusCommons.LiarGame
                 yield break;
             }
             var info = new FileInfo(filePath);
-            if (info.Length > 40L * 1024L * 1024L)
+            if (info.Length > Quiz.QuizDocument.MaxBytes)
             {
-                onError?.Invoke("PDF 용량은 40MB 이하여야 합니다.");
+                onError?.Invoke("PDF 용량은 10MB 이하여야 합니다.");
                 yield break;
             }
 
@@ -231,7 +232,8 @@ namespace CampusCommons.LiarGame
 
             var form = new WWWForm();
             form.AddBinaryData("pdf", bytes, Path.GetFileName(filePath), "application/pdf");
-            using (var request = UnityWebRequest.Post(BaseUrl + "/api/upload", form))
+            string range = first > 0 ? $"?start_page={first}&end_page={last}" : "";
+            using (var request = UnityWebRequest.Post(BaseUrl + "/api/upload" + range, form))
             {
                 request.timeout = timeoutSeconds;
                 var gate = Account.AccountGate.Instance;
@@ -295,7 +297,7 @@ namespace CampusCommons.LiarGame
             }
             catch { /* FastAPI validation errors can contain arrays; keep the raw response. */ }
             if (string.IsNullOrWhiteSpace(detail)) detail = request.error;
-            return $"HTTP {request.responseCode}: {detail}";
+            return detail;
         }
     }
 }

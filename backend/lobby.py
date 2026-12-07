@@ -32,6 +32,7 @@ class Account:
     nickname: str
     expires_at: int
     level: int
+    equipped_mask: int = 0
 
 
 async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) -> Account:
@@ -62,6 +63,9 @@ async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) 
         level = profile['level']
         if type(level) is not int or not 1 <= level <= 15:
             raise ValueError
+        mask = profile.get('equipped_mask', 0)
+        if type(mask) is not int or not 0 <= mask < 1 << 11:
+            raise ValueError
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise LobbyClose(1013, 'account_unavailable') from exc
 
@@ -75,7 +79,8 @@ async def read_account(header: str, transport: httpx.AsyncBaseTransport | None) 
             raise ValueError
     except (ValueError, TypeError, KeyError) as exc:
         raise LobbyClose(4401, 'unauthorized') from exc
-    return Account(user_id=user_id, nickname=nickname, expires_at=expires, level=level)
+    return Account(user_id=user_id, nickname=nickname, expires_at=expires, level=level,
+                   equipped_mask=mask & ((1 << max(0, level - 4)) - 1))
 
 
 Coordinate = Annotated[float, Field(ge=-10000, le=10000, allow_inf_nan=False)]
@@ -107,26 +112,12 @@ class Appearance(BaseModel):
     colors: list[AppearanceIndex] = Field(min_length=5, max_length=5)
 
 
-# Inventory v1 uses bit (reward level - 5) for each of the eleven level rewards.
-CAPE, CAPE_EMBLEM, SMALL_WINGS, FINAL_WINGS = (1 << (level - 5) for level in (10, 11, 14, 15))
-
-
-class BackRewards(BaseModel):
+class ProfileChanged(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid')
-    type: Literal['back_rewards']
-    mask: int = Field(ge=0, lt=1 << 11)
-
-    def for_level(self, level: int) -> int:
-        unlocked = (1 << max(0, min(level, 15) - 4)) - 1
-        equipped = self.mask & unlocked & (CAPE | CAPE_EMBLEM | SMALL_WINGS | FINAL_WINGS)
-        if not equipped & CAPE:
-            equipped &= ~CAPE_EMBLEM
-        if equipped & FINAL_WINGS:
-            equipped &= ~SMALL_WINGS
-        return equipped
+    type: Literal['profile_changed']
 
 
-LOBBY_INPUT = TypeAdapter(Annotated[Move | Appearance | BackRewards, Field(discriminator='type')])
+LOBBY_INPUT = TypeAdapter(Annotated[Move | Appearance | ProfileChanged, Field(discriminator='type')])
 
 
 @dataclass(eq=False)
@@ -136,15 +127,15 @@ class Member:
     peer_id: str = field(default_factory=lambda: uuid4().hex)
     pose: Move | None = None
     appearance: Appearance | None = None
-    back_rewards: int = 0
+    profile_changed: asyncio.Event = field(default_factory=asyncio.Event)
 
     def public_state(self) -> dict:
         state = {'id': self.peer_id, 'nickname': self.account.nickname, 'level': self.account.level, 'slot': self.slot,
                  'pose': self.pose.model_dump(exclude={'type'}) if self.pose else None}
         if self.appearance:
             state['appearance'] = self.appearance.model_dump(exclude={'type'})
-        if self.back_rewards:
-            state['back_rewards'] = self.back_rewards
+        if self.account.equipped_mask:
+            state['back_rewards'] = self.account.equipped_mask
         return state
 
 
@@ -188,10 +179,12 @@ class Lobby:
             member.appearance = appearance
             self.revision += 1
 
-    def change_back_rewards(self, member: Member, choice: BackRewards):
-        equipped = choice.for_level(member.account.level)
-        if equipped != member.back_rewards:
-            member.back_rewards = equipped
+    def update_profile(self, member: Member, account: Account):
+        self.check_session(member)
+        if account.user_id != member.account.user_id:
+            raise LobbyClose(4401, 'unauthorized')
+        if member.account != account:
+            member.account = account
             self.revision += 1
 
     def roster(self):
@@ -226,7 +219,7 @@ async def receive_moves(socket: WebSocket, room: Lobby, member: Member):
         elif isinstance(payload, Appearance):
             room.change_appearance(member, payload)
         else:
-            room.change_back_rewards(member, payload)
+            member.profile_changed.set()
 
 
 async def publish_roster(socket: WebSocket, room: Lobby, member: Member):
@@ -236,7 +229,7 @@ async def publish_roster(socket: WebSocket, room: Lobby, member: Member):
         if room.revision != last_revision:
             frame = {'type': 'snapshot', 'revision': room.revision, 'players': room.roster()}
             if last_revision is None:
-                frame.update(type='welcome', self_id=member.peer_id, appearance_version=1, back_rewards_version=1)
+                frame.update(type='welcome', self_id=member.peer_id, appearance_version=1, back_rewards_version=2)
             last_revision = room.revision
             try:
                 async with asyncio.timeout(3):
@@ -246,9 +239,25 @@ async def publish_roster(socket: WebSocket, room: Lobby, member: Member):
         await asyncio.sleep(TICK_SECONDS)
 
 
-async def serve_member(socket: WebSocket, room: Lobby, member: Member):
+async def refresh_profile(socket: WebSocket, room: Lobby, member: Member, transport):
+    # A notification contains no identity, level, or equipment. Read the sender's
+    # verified profile again and coalesce rapid changes to one read per second.
+    while True:
+        try:
+            await asyncio.wait_for(member.profile_changed.wait(), timeout=30)
+        except TimeoutError:
+            pass
+        member.profile_changed.clear()
+        room.check_session(member)
+        account = await read_account(socket.headers.get('authorization', ''), transport)
+        room.update_profile(member, account)
+        await asyncio.sleep(1)
+
+
+async def serve_member(socket: WebSocket, room: Lobby, member: Member, transport):
     tasks = [asyncio.create_task(publish_roster(socket, room, member)),
-             asyncio.create_task(receive_moves(socket, room, member))]
+             asyncio.create_task(receive_moves(socket, room, member)),
+             asyncio.create_task(refresh_profile(socket, room, member, transport))]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -278,7 +287,7 @@ def lobby_router(account_transport: httpx.AsyncBaseTransport | None = None) -> A
                 pending_auth -= 1
             member = room.join(account)
             try:
-                await serve_member(socket, room, member)
+                await serve_member(socket, room, member, account_transport)
             finally:
                 room.leave(member)
         except LobbyClose as error:

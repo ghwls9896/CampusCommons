@@ -59,7 +59,8 @@ namespace CampusCommons.TeamProgression
         Material cyanCrystalMaterial;
         Material goldCrystalMaterial;
         Mesh crystalMesh;
-        int shownLevel = -1;
+        LevelReward equipped;
+        Transform wristRig;
         float nextScan;
         Vector3 previousPosition;
         bool havePreviousPosition;
@@ -126,38 +127,32 @@ namespace CampusCommons.TeamProgression
                 ClearAll();
                 player = currentPlayer;
                 model = currentModel;
-                BuildAll();
+                BuildRoot();
             }
 
-            int level = Mathf.Clamp(unlocks.CurrentLevel, 1, 15);
-#if UNITY_EDITOR
-            // One preview checkbox controls BOTH existing cosmetics and new layers.
-            LevelCosmeticVisuals original = LevelCosmeticVisuals.Instance;
-            if (original != null && original.previewInEditor)
-                level = Mathf.Clamp(original.previewLevel, 1, 15);
-#endif
-            TryBindCapeEmblem();
-            // Equip/unequip changes must update even if the account level stays the same.
-            ApplyLevel(level);
-            if (CosmeticEquipmentState.IsEquipped(6))
-                RefreshWristBindings();
+            var equipment = CosmeticEquipmentState.Instance;
+            ApplyRewards(equipment ? equipment.VisibleRewards : 0);
         }
 
         void LateUpdate()
         {
             if (root == null || player == null || model == null) return;
 
-            bool visible = !player.IsFirstPerson;
+            AnimateEffects(player.transform.position, !player.IsFirstPerson);
+        }
+
+        internal void AnimateEffects(Vector3 position, bool visible)
+        {
+            if (!root) return;
             if (root.activeSelf != visible) root.SetActive(visible);
 
-            Vector3 position = player.transform.position;
             float speed = 0f;
             if (havePreviousPosition && Time.deltaTime > 0.0001f)
                 speed = Vector3.Distance(position, previousPosition) / Time.deltaTime;
             previousPosition = position;
             havePreviousPosition = true;
 
-            bool trailOn = visible && CosmeticEquipmentState.IsEquipped(8) &&
+            bool trailOn = visible && Has(LevelReward.Trail) &&
                 speed > 0.35f && speed < 9f;
             if (trailLeft != null) trailLeft.emitting = trailOn;
             if (trailRight != null) trailRight.emitting = trailOn;
@@ -166,6 +161,7 @@ namespace CampusCommons.TeamProgression
             float t = Time.time;
             if (wristCuffs != null && wristCuffs.activeInHierarchy)
             {
+                RefreshWristBindings();
                 FollowWrist(leftWristAnchor, leftHand, leftForearm);
                 FollowWrist(rightWristAnchor, rightHand, rightForearm);
 
@@ -185,12 +181,12 @@ namespace CampusCommons.TeamProgression
                     crystal.localRotation = Quaternion.Euler(9f, t * (30f + 5f * i), 12f);
                 }
             }
-            if (orbit != null)
+            if (orbit && orbit.activeInHierarchy)
                 orbit.transform.localRotation = Quaternion.Euler(0f, t * 24f, 0f);
             AnimateCrown(t);
 
-            AnimateSparks(cyanSparks, t, 0.54f, 1.75f, 0.28f);
-            AnimateSparks(goldSparks, t * 0.72f, 0.65f, 1.9f, 0.63f);
+            if (cyanDust && cyanDust.activeInHierarchy) AnimateSparks(cyanSparks, t, 0.54f, 1.75f, 0.28f);
+            if (goldDust && goldDust.activeInHierarchy) AnimateSparks(goldSparks, t * 0.72f, 0.65f, 1.9f, 0.63f);
         }
 
         internal void AnimateCrown(float time)
@@ -199,18 +195,13 @@ namespace CampusCommons.TeamProgression
                 finalCrown.transform.localRotation = Quaternion.Euler(0f, -time * 16f, 0f);
         }
 
-        internal void ShowRemote(bool emblem, bool smallWings, bool finalWings)
+        internal void ShowRemote(LevelReward rewards, Transform rig)
         {
-            if (!root && !emblem && !smallWings && !finalWings) return;
+            if (!root && (rewards & ~(LevelReward.Cape | LevelReward.Aura)) == 0) return;
             model = transform;
+            wristRig = rig;
             if (!root) BuildRoot();
-            if (!lineMaterial) return;
-            if (smallWings && !wingPreview) BuildWingPreview();
-            if (finalWings && !finalCrown) BuildFinalCrown();
-            if (emblem && !capeEmblemGlow) TryBindCapeEmblem();
-            Toggle(wingPreview, smallWings);
-            Toggle(finalCrown, finalWings);
-            Toggle(capeEmblemGlow, emblem);
+            ApplyRewards(rewards);
         }
 
         void BuildRoot()
@@ -229,22 +220,29 @@ namespace CampusCommons.TeamProgression
             lineMaterial.color = Color.white;
         }
 
-        void BuildAll()
+        void BuildEquippedLayers()
         {
-            BuildRoot();
             if (!lineMaterial) return;
-            crystalMesh = BuildCrystalMesh();
-            cyanCrystalMaterial = MakeCrystalMaterial("CC cyan gemstone", Cyan);
-            goldCrystalMaterial = MakeCrystalMaterial("CC gold gemstone", Gold);
-            BuildWristCuffs();
-            cyanDust = BuildSparkGroup("Lv7 - Cyan stardust", 14, Cyan, cyanSparks);
-            BuildTrails();
-            BuildCrystalHarbingers();
-            BuildOrbit();
-            goldDust = BuildSparkGroup("Lv13 - Golden stardust", 12, Gold, goldSparks);
-            BuildWingPreview();
-            BuildFinalCrown();
-            shownLevel = -1;
+            if ((equipped & (LevelReward.Cuffs | LevelReward.Crystals)) != 0 && !cyanCrystalMaterial)
+            {
+                cyanCrystalMaterial = MakeCrystalMaterial("CC cyan gemstone", Cyan);
+                goldCrystalMaterial = MakeCrystalMaterial("CC gold gemstone", Gold);
+            }
+            if (Has(LevelReward.Cuffs) && !wristCuffs) BuildWristCuffs();
+            if (Has(LevelReward.CyanDust) && !cyanDust)
+                cyanDust = BuildSparkGroup("Lv7 - Cyan stardust", 14, Cyan, cyanSparks);
+            if (Has(LevelReward.Trail) && !trailLeft) BuildTrails();
+            if (Has(LevelReward.Crystals) && !crystalHarbingers)
+            {
+                crystalMesh = BuildCrystalMesh();
+                BuildCrystalHarbingers();
+            }
+            if (Has(LevelReward.Emblem)) TryBindCapeEmblem();
+            if (Has(LevelReward.Sigils) && !orbit) BuildOrbit();
+            if (Has(LevelReward.GoldDust) && !goldDust)
+                goldDust = BuildSparkGroup("Lv13 - Golden stardust", 12, Gold, goldSparks);
+            if (Has(LevelReward.SmallWings) && !wingPreview) BuildWingPreview();
+            if (Has(LevelReward.FinalWings) && !finalCrown) BuildFinalCrown();
         }
 
         // Lv.6: actual 3D torus jewelry plus rotating rune markers. The cuffs
@@ -356,7 +354,8 @@ namespace CampusCommons.TeamProgression
             Transform newLeft = null, newRight = null;
             Transform newLeftForearm = null, newRightForearm = null;
 
-            Animator[] animators = model.GetComponentsInChildren<Animator>(true);
+            Transform rig = wristRig ? wristRig : model;
+            Animator[] animators = rig.GetComponentsInChildren<Animator>(true);
             foreach (Animator animator in animators)
             {
                 if (animator == null || !animator.gameObject.activeInHierarchy ||
@@ -375,13 +374,15 @@ namespace CampusCommons.TeamProgression
             // LowerArm_L / LowerArm_R instead of a Humanoid avatar mapping.
             if (newLeft == null || newRight == null)
             {
-                Transform[] bones = model.GetComponentsInChildren<Transform>(true);
+                Transform[] bones = rig.GetComponentsInChildren<Transform>(true);
                 newLeft = FindNamedActiveBone(bones, "lefthand", "handl", "lhand", "leftwrist", "wristl");
                 newRight = FindNamedActiveBone(bones, "righthand", "handr", "rhand", "rightwrist", "wristr");
                 newLeftForearm = FindNamedActiveBone(bones, "leftlowerarm", "lowerarml", "lforearm", "leftforearm", "forearml");
                 newRightForearm = FindNamedActiveBone(bones, "rightlowerarm", "lowerarmr", "rforearm", "rightforearm", "forearmr");
             }
 
+            if (!newLeft) newLeft = rig.Find("Left arm/Hand");
+            if (!newRight) newRight = rig.Find("Right arm/Hand");
             leftHand = newLeft;
             rightHand = newRight;
             leftForearm = newLeftForearm;
@@ -647,28 +648,35 @@ namespace CampusCommons.TeamProgression
                 MakeDiamond(capeEmblemGlow.transform, "Emblem star", center,
                     0.037f, 0.060f, Gold, 0.013f);
             }
-            capeEmblemGlow.SetActive(shownLevel >= 11);
+            capeEmblemGlow.SetActive(false);
         }
 
-        void ApplyLevel(int level)
-        {
-            shownLevel = level;
-            // Each reward is independent, and NONE auto-equips on level up.
-            // Lv.9 crystals stay available at every higher level once equipped.
-            Toggle(wristCuffs, level >= 6 && CosmeticEquipmentState.IsEquipped(6));
-            Toggle(cyanDust, level >= 7 && CosmeticEquipmentState.IsEquipped(7));
-            Toggle(crystalHarbingers, level >= 9 && CosmeticEquipmentState.IsEquipped(9));
-            Toggle(orbit, level >= 12 && CosmeticEquipmentState.IsEquipped(12));
-            Toggle(goldDust, level >= 13 && CosmeticEquipmentState.IsEquipped(13));
-            Toggle(wingPreview, level >= 14 && CosmeticEquipmentState.IsEquipped(14) &&
-                !CosmeticEquipmentState.IsEquipped(15));
-            Toggle(finalCrown, level >= 15 && CosmeticEquipmentState.IsEquipped(15));
-            Toggle(capeEmblemGlow, level >= 11 &&
-                CosmeticEquipmentState.IsEquipped(11) && CosmeticEquipmentState.IsEquipped(10));
+        bool Has(LevelReward reward) => (equipped & reward) == reward;
 
-            Color trailColor = CosmeticEquipmentState.IsEquipped(13) ? Gold : Cyan;
-            if (trailLeft != null) SetTrailColor(trailLeft, trailColor);
-            if (trailRight != null) SetTrailColor(trailRight, trailColor);
+        void ApplyRewards(LevelReward rewards)
+        {
+            equipped = rewards;
+            BuildEquippedLayers();
+            Toggle(wristCuffs, Has(LevelReward.Cuffs));
+            Toggle(cyanDust, Has(LevelReward.CyanDust));
+            Toggle(crystalHarbingers, Has(LevelReward.Crystals));
+            Toggle(orbit, Has(LevelReward.Sigils));
+            Toggle(goldDust, Has(LevelReward.GoldDust));
+            Toggle(wingPreview, Has(LevelReward.SmallWings) && !Has(LevelReward.FinalWings));
+            Toggle(finalCrown, Has(LevelReward.FinalWings));
+            Toggle(capeEmblemGlow, Has(LevelReward.Emblem | LevelReward.Cape));
+
+            Color trailColor = Has(LevelReward.GoldDust) ? Gold : Cyan;
+            if (trailLeft) ApplyTrail(trailLeft, trailColor);
+            if (trailRight) ApplyTrail(trailRight, trailColor);
+        }
+
+        void ApplyTrail(TrailRenderer trail, Color color)
+        {
+            bool on = Has(LevelReward.Trail);
+            if (trail.enabled && !on) { trail.emitting = false; trail.Clear(); }
+            trail.enabled = on;
+            SetTrailColor(trail, color);
         }
 
         static void SetTrailColor(TrailRenderer trail, Color tint)
@@ -808,7 +816,7 @@ namespace CampusCommons.TeamProgression
             crystalBasePositions.Clear();
             cyanSparks.Clear();
             goldSparks.Clear();
-            shownLevel = -1;
+            equipped = 0;
             havePreviousPosition = false;
         }
 

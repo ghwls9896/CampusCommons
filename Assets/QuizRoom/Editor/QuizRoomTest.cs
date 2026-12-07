@@ -140,7 +140,7 @@ namespace CampusCommons.Quiz.Editor
                     CheckWaitingBoard("A departing partner should restore the seated view and wall rules");
                     var results = Round("results", true);
                     results.results = new[] { new QuizDuelResult {
-                        nickname = "퀴즈검사", max_points = 10, earned_points = 6.86f, xp = 61,
+                        nickname = "퀴즈검사", max_points = 10, earned_points = 6.86f, xp = 61, reward_status = "confirmed", account_xp = 8,
                         stages = new[] { new QuizDuelStage { level = 2, max_points = 3,
                             earned_points = 1.24f, accuracy_percent = 41.25f, elapsed_ms = 15000, xp = 11 } }
                     } };
@@ -150,7 +150,7 @@ namespace CampusCommons.Quiz.Editor
                 if (step == 7)
                 {
                     var labels = board.GetComponentsInChildren<UnityEngine.UI.Text>().Select(t => t.text).ToArray();
-                    Check(labels.Any(t => t.Contains("경기 XP 61")) &&
+                    Check(labels.Any(t => t.Contains("경기 XP 61")) && labels.Contains("계정 경험치 +8 XP") &&
                         labels.Any(t => t.Contains("41.25%") && t.Contains("15.0초") && t.Contains("+11 XP")),
                         "The board should show precise per-question accuracy, time and XP");
                     Check(player.RequestRoomExit() && player.CancelRoomExit(), "Exit cancellation failed");

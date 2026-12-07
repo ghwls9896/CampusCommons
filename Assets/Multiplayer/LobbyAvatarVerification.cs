@@ -182,7 +182,7 @@ namespace CampusCommons.Multiplayer
         {
             int originalLevel = peer.level;
             peer.level = 15;
-            void Equip(BackReward mask)
+            void Equip(LevelReward mask)
             {
                 peer.back_rewards = (int)mask;
                 avatars.Apply(self, new[] { peer });
@@ -191,10 +191,23 @@ namespace CampusCommons.Multiplayer
                 r => r.enabled && r.name == name && r.sharedMaterial);
 
             Require(!Visible("Cloth mesh") && !Visible("Golden wing outline"), "An empty slot displayed a reward.");
-            Equip(BackReward.Cape | BackReward.Emblem | BackReward.SmallWings);
+            foreach (var entry in new (LevelReward reward, string marker)[] {
+                (LevelReward.Aura, "Outer blue ring"), (LevelReward.Cuffs, "Gold 3D cuff"),
+                (LevelReward.CyanDust, "Lv7 - Cyan stardust"), (LevelReward.Trail, "Lv8 - Left movement trail"),
+                (LevelReward.Crystals, "Lv9 - Floating crystal trio"), (LevelReward.Sigils, "Lv12 - Orbiting sigils"),
+                (LevelReward.GoldDust, "Lv13 - Golden stardust") })
+            {
+                bool Active() => Array.Exists(avatar.GetComponentsInChildren<Transform>(),
+                    t => t.name == entry.marker && (t.GetComponent<Renderer>() == null || t.GetComponent<Renderer>().enabled));
+                Equip(entry.reward);
+                Require(Active(), "Missing equipped " + entry.marker);
+                Equip(0);
+                Require(!Active(), "Unequipping left " + entry.marker);
+            }
+            Equip(LevelReward.Cape | LevelReward.Emblem | LevelReward.SmallWings);
             Require(Visible("Cloth mesh") && Visible("Emblem halo") && Visible("Small wing silhouette") &&
                 !Visible("Golden wing outline"), "Missing equipped cape, emblem or small wings.");
-            Equip(BackReward.Cape | BackReward.FinalWings);
+            Equip(LevelReward.Cape | LevelReward.FinalWings);
             Require(Visible("Cloth mesh") && !Visible("Emblem halo") && !Visible("Small wing silhouette") &&
                 Visible("Golden wing outline") && Visible("Crown ray"), "The final wings did not replace the small wings.");
             peer.level = originalLevel;

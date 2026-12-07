@@ -212,6 +212,7 @@ namespace CampusCommons.StudyImmersive
             if(!selecting || exitConfirm || !player || !body || !view)return false;
             if (!Ready(mode)) return false;
             ResetRoundState();
+            rankedAtStart = prepared.ServerGraded;
             currentMode = mode;
             target = SheetCount(mode);
             ClearNotebooks();
@@ -423,6 +424,7 @@ namespace CampusCommons.StudyImmersive
             if (!running || IsEnded || IsAnswering || exitConfirm || !item || !item.activeSelf || !notebooks.Contains(item))
                 return false;
             activeSheet = item;
+            answerError = null;
             quizQuestions = OpenPdfSheet();
             quizIndex = 0;
             quizFeedback = false;
@@ -435,7 +437,21 @@ namespace CampusCommons.StudyImmersive
         {
             if (!IsAnswering || quizFeedback || answer < 0 || answer >= quizQuestions[quizIndex].Options.Length)
                 return false;
-            lastCorrect = answer == quizQuestions[quizIndex].Correct;
+            if (Grading) return false;
+            answerError = null;
+            // After ten timed sheets, all keys are already known and only local play continues.
+            if (prepared.ServerGraded && found < PoolSize)
+            {
+                prepared.attempted = true;
+                prepared.grading = GradeSheetAsync(answer, order[found % PoolSize]);
+            }
+            else ShowAnswerFeedback(answer == quizQuestions[quizIndex].Correct);
+            return true;
+        }
+
+        void ShowAnswerFeedback(bool correct)
+        {
+            lastCorrect = correct;
             quizFeedback = true;
             if (!lastCorrect && monster)
             {
@@ -443,7 +459,6 @@ namespace CampusCommons.StudyImmersive
                 monster.SpeedUp();
                 if (first && jumpAudio && crowAnger) jumpAudio.PlayOneShot(crowAnger, 1f);
             }
-            return true;
         }
         public bool ContinueQuestion()
         {
@@ -513,6 +528,7 @@ namespace CampusCommons.StudyImmersive
         {
             if(!running || IsEnded)return;
             caught=true;jumpElapsed=0;SaveTimeAttackRecord();
+            SettleEscape(false);
             var sound=darkAtmosphere && darkAtmosphere.JumpScare?darkAtmosphere.JumpScare:jumpScareSound;
             if(jumpAudio && sound)jumpAudio.PlayOneShot(sound,.85f);
             if(view && monster)
@@ -543,7 +559,12 @@ namespace CampusCommons.StudyImmersive
             Vector3 direction=jumpLookAt-view.transform.position;
             if(direction.sqrMagnitude>.0001f)view.transform.rotation=Quaternion.Slerp(jumpCameraRotation,Quaternion.LookRotation(direction),turn);
         }
-        public void CompleteEscape(){if(ReadyToExit)completed=true;}
+        public void CompleteEscape()
+        {
+            if (!ReadyToExit) return;
+            completed = true;
+            SettleEscape(true);
+        }
         public bool RequestExit()
         {
             if((!selecting && !running) || exitConfirm)return false;
@@ -559,6 +580,7 @@ namespace CampusCommons.StudyImmersive
         public void ExitToLobby()
         {
             if (!selecting && !running) return;
+            if (running) SettleEscape(completed);
             ClearPreparation(keepPool: true);
             if (running && IsTimeAttack) SaveTimeAttackRecord();
             if (caught && view && jumpCameraFov > 0) view.fieldOfView = jumpCameraFov;
@@ -701,6 +723,8 @@ namespace CampusCommons.StudyImmersive
                 if(IsEnded)
                 {
                     Panel(new Rect(385,265,510,145));string status=completed?L("탈출 성공!","ESCAPED!"):timedOut?L("시간 종료","TIME IS UP"):L("몬스터에게 잡혔습니다","CAUGHT BY THE MONSTER");
+                    string reward = rankedAtStart ? prepared?.rewardMessage : L("연습 라운드 · 계정 XP 없음","Practice round · no account XP");
+                    if (reward != null) GUI.Label(new Rect(420,362,460,32),reward,text);
                     GUI.Label(new Rect(420,287,460,40),status,title);GUI.Label(new Rect(420,325,460,32),IsTimeAttack?L("이번 기록: ","SCORE: ")+found+L("장  최고: ","  BEST: ")+BestTimeAttackRecord:L("ESC를 눌러 라운지로 돌아가세요.","Press ESC to return to the lounge."),text);
                 }
                 else if(IsAnswering)
@@ -710,11 +734,16 @@ namespace CampusCommons.StudyImmersive
                     GUI.Label(new Rect(308,185,660,150),q.Prompt,text);
                     if(!quizFeedback)
                     {
+                        bool enabled = GUI.enabled;
+                        GUI.enabled = enabled && !Grading;
                         for(int i=0;i<q.Options.Length;i++)
                         {
                             float x=308+(i%2)*335,y=345+(i/2)*77;
                             if(GUI.Button(new Rect(x,y,310,61),q.Options[i],q.Options[i].Length>24 ? new GUIStyle(choice){fontSize=15} : choice))SubmitAnswer(i);
                         }
+                        GUI.enabled = enabled;
+                        if (Grading || answerError != null)
+                            GUI.Label(new Rect(310,510,650,45),answerError ?? L("채점 중…","Checking answer…"),text);
                     }
                     else
                     {

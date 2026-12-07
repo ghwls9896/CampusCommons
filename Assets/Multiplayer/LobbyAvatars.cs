@@ -259,11 +259,11 @@ namespace CampusCommons.Multiplayer
                 }
                 if (!backRewards && peer.back_rewards != 0)
                 {
-                    var host = new GameObject("Back rewards");
+                    var host = new GameObject("Level rewards");
                     host.transform.SetParent(root, false);
                     backRewards = host.AddComponent<RemoteBackRewards>();
                 }
-                if (backRewards) backRewards.Apply(peer.back_rewards, sitting);
+                if (backRewards) backRewards.Apply(peer.back_rewards, sitting, visual ? visual : root);
                 if (seated == sitting) return;
                 seated = sitting;
                 if (visual) visual.localPosition = standingOffset + (seated ? new Vector3(0f, -.24f, -.05f) : Vector3.zero);

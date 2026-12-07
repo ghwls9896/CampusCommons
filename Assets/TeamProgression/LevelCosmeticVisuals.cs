@@ -183,10 +183,15 @@ namespace CampusCommons.TeamProgression
                     specialMotes, Time.time, 0.85f, 1.5f);
         }
 
-        internal void ShowRemote(bool cape, bool finalWings)
+        internal void ShowRemote(LevelReward rewards)
         {
-            if (!visualRoot && !cape && !finalWings) return;
+            bool aura = (rewards & LevelReward.Aura) != 0;
+            bool cape = (rewards & LevelReward.Cape) != 0;
+            bool finalWings = (rewards & LevelReward.FinalWings) != 0;
+            if (!visualRoot && !cape && !finalWings && !aura) return;
             if (!visualRoot) BuildRoot(transform);
+            if (aura && !auraRoot) BuildAura();
+            if (auraRoot) auraRoot.SetActive(aura);
             if (cape && !capeRoot) BuildCape();
             if (finalWings && !specialRoot) BuildSpecial();
             if (capeRoot) capeRoot.SetActive(cape);

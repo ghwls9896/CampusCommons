@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from duel import duel_router
 from escape_quiz import escape_router
 from hosted_quiz import HostedQuiz, OregonQuiz
+from progression import run_reward_delivery
 from lobby import lobby_router
 from liar_game.rooms import router as liar_router
 from quiz import (QuizError, generate_quiz, grade_answers, pdf_page_count,
@@ -42,7 +43,7 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
                *, lobby_account_transport: httpx.AsyncBaseTransport | None = None,
                hosted_quiz: HostedQuiz | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None)
+    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None, lifespan=run_reward_delivery)
     api.include_router(lobby_router(lobby_account_transport))
     worker = asyncio.Semaphore(4)
     budget_day = ''
@@ -57,7 +58,8 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
 
     @api.get('/healthz')
     async def health():
-        return {'status': 'ok'}
+        gateway = getattr(api.state, 'reward_gateway', None)
+        return {'status': 'ok', **({'reward_gateway': gateway} if gateway else {})}
 
     def authorize(request: Request, content_type: str):
         if (not hosted_quiz and not settings.api_key) or not settings.access_token:

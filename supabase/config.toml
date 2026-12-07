@@ -440,3 +440,7 @@ verify_jwt = false
 [functions.study]
 # The handler verifies each user's token through Auth /user.
 verify_jwt = false
+
+[functions.room-reward]
+# Server-to-server bearer credential, restricted to verified game results.
+verify_jwt = false

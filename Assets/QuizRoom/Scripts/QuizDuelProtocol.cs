@@ -57,8 +57,8 @@ namespace CampusCommons.Quiz
 
     [Serializable] public sealed class QuizDuelResult
     {
-        public int slot, score, correct, elapsed_ms, max_points, xp;
-        public string nickname;
+        public int slot, score, correct, elapsed_ms, max_points, xp, account_xp;
+        public string nickname, reward_status;
         public float accuracy, accuracy_percent, earned_points;
         public QuizDuelStage[] stages;
     }

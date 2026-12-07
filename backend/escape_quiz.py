@@ -1,6 +1,13 @@
 """Prepare all normal escape-room sheets in a single request."""
 import asyncio
 import base64
+from contextlib import asynccontextmanager
+import json
+import secrets
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from uuid import UUID, uuid4
 from typing import Literal
 import unicodedata
 
@@ -10,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lobby import LobbyClose, read_account
+from progression import RoundReward, reward_database, reward_outbox_path, reward_project
 from quiz import QuizError, request_gemini, select_pdf_range
 
 Difficulty = Literal['easy', 'medium', 'hard', 'timeattack']
@@ -74,22 +82,198 @@ async def generate_sheets(pdf, pages, difficulty, settings, client):
     return await request_gemini(body, settings.api_key, settings.model, client)
 
 
+MODES = {'easy': 5, 'medium': 7, 'hard': 7, 'bright': 10, 'dark': 10}
+# The gateway runs a single worker. Keep only the key and the first choice per sheet.
+# A disconnected client earns its partial result when the round goes idle.
+ROUND_IDLE_SECONDS = 2 * 3600
+
+
+class EscapeAnswer(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    mode: Literal['easy', 'medium', 'hard', 'bright', 'dark']
+    sheet: int = Field(ge=0, lt=10)
+    choice: int = Field(ge=0, lt=4)
+
+
+class EscapeFinish(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    outcome: Literal['exit', 'escaped']
+
+
+@dataclass
+class EscapeRound:
+    owner: UUID
+    keys: list[int]
+    id: str = field(default_factory=lambda: str(uuid4()))
+    mode: str | None = None
+    attempts: list[int] = field(default_factory=list)
+    outcome: str | None = None
+    expires: float = 0
+    confirmed_xp: int | None = None
+    reward: RoundReward | None = None
+    timer: asyncio.TimerHandle | None = None
+
+    def answer(self, submission):
+        index, choice = submission.sheet, submission.choice
+        if self.outcome is not None:
+            raise QuizError('round_closed', '종료된 라운드입니다. 결과를 확인해 주세요.', 409)
+        if self.mode is not None and self.mode != submission.mode:
+            raise QuizError('wrong_mode', '라운드 난이도가 다릅니다.', 409)
+        if index >= MODES[submission.mode]:
+            raise QuizError('round_full', '이번 라운드의 문제를 모두 풀었습니다.', 409)
+        if index > len(self.attempts):
+            raise QuizError('wrong_sheet', '현재 문제지에 답해 주세요.', 409)
+        # Reserve before disclosing the answer. Retried requests return the original choice.
+        if index == len(self.attempts):
+            self.mode = submission.mode
+            self.attempts.append(choice)
+        return dict(correct_index=self.keys[index], selected=self.attempts[index])
+
+    def validate_finish(self, escaped):
+        if escaped and (self.mode not in ('easy', 'medium', 'hard')
+                        or len(self.attempts) != MODES[self.mode]):
+            raise QuizError('incomplete_round', '필요한 문제지를 먼저 풀어 주세요.', 409)
+
+    def deliver(self):
+        units = sum(self.keys[i] == choice for i, choice in enumerate(self.attempts))
+        if units and self.reward is None and self.confirmed_xp is None:
+            self.reward = RoundReward(self.owner, 'escape', self.id, units, self.mode, self.outcome == 'escaped')
+
+
+class EscapeJournal:
+    # Store the committed order and first choices. PDF bytes and question text stay out of the journal.
+    @staticmethod
+    def open(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS escape_rounds (
+            project TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, keys TEXT NOT NULL,
+            mode TEXT, answers TEXT NOT NULL, outcome TEXT, expires REAL NOT NULL, confirmed_xp INTEGER, PRIMARY KEY(project,id))""")
+
+    def save(self, game):
+        with reward_database(reward_outbox_path()) as db:
+            self.open(db)
+            db.execute("""INSERT OR REPLACE INTO escape_rounds VALUES(?,?,?,?,?,?,?,?,?)""",
+                       (reward_project(), game.id, str(game.owner), json.dumps(game.keys), game.mode,
+                        json.dumps(game.attempts), game.outcome, game.expires, game.confirmed_xp))
+
+    def remove(self, game):
+        with reward_database(reward_outbox_path()) as db:
+            db.execute('DELETE FROM escape_rounds WHERE project=? AND id=?', (reward_project(), game.id))
+
+    def restore(self):
+        path = reward_outbox_path()
+        if not path.exists():
+            return []
+        with reward_database(path) as db:
+            self.open(db)
+            rows = db.execute("""SELECT id,owner,keys,mode,answers,outcome,expires,confirmed_xp FROM escape_rounds
+                                WHERE project=?""", (reward_project(),)).fetchall()
+        return [EscapeRound(owner=UUID(owner), keys=json.loads(keys), id=id_, mode=mode,
+                            attempts=json.loads(answers), outcome=outcome, expires=expires, confirmed_xp=xp)
+                for id_, owner, keys, mode, answers, outcome, expires, xp in rows]
+
+
 def escape_router(settings, accounts, hosted, use_budget, read_body, slots, authorize, relay_only=False):
-    router = APIRouter()
     active = set()
+    rounds = {}
+    journal = EscapeJournal()
+
+    def schedule(game, delay):
+        if game.timer:
+            game.timer.cancel()
+        game.timer = asyncio.get_running_loop().call_later(max(0, delay), expire, game)
+
+    def save(game):
+        game.expires = time.time() + ROUND_IDLE_SECONDS
+        journal.save(game)
+        schedule(game, ROUND_IDLE_SECONDS)
+
+    def close(game, escaped):
+        if game.outcome is None:
+            game.validate_finish(escaped)
+            game.outcome = 'escaped' if escaped else 'exit'
+            try:
+                save(game)  # Commit the outcome before queueing an idempotent RPC.
+            except (sqlite3.Error, OSError):
+                game.outcome = None
+                raise
+        game.deliver()
+
+    def expire(game):
+        try:
+            if game.outcome is not None or not game.attempts:
+                if game.outcome is not None:
+                    game.deliver()
+                journal.remove(game)
+                rounds.pop(game.id, None)
+            else:
+                close(game, False)  # Keep the receipt for a reconnecting client.
+        except (sqlite3.Error, OSError):
+            schedule(game, 60)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if not relay_only:
+            for game in journal.restore():
+                rounds[game.id] = game
+                if game.outcome is not None:
+                    game.deliver()
+                schedule(game, game.expires - time.time())
+        try:
+            yield
+        finally:
+            for game in rounds.values():
+                if game.timer:
+                    game.timer.cancel()
+            rounds.clear()
+
+    router = APIRouter(lifespan=lifespan)
+
+    async def player(request):
+        try:
+            account = await read_account(request.headers.get('authorization', ''), accounts)
+            return account.user_id
+        except LobbyClose as exc:
+            raise QuizError(exc.reason, '로그인 상태를 확인해 주세요.',
+                            {4401: 401, 4403: 403}.get(exc.code, 503)) from exc
+
+    async def owned_round(request, round_id):
+        owner = await player(request)
+        game = rounds.get(round_id)
+        if game is None or game.owner != owner:
+            raise QuizError('round_missing', '문제 세션이 만료됐습니다. 다시 준비해 주세요.', 404)
+        return game
+
+    if not relay_only:
+        @router.post('/v1/escape/rounds/{round_id}/answers')
+        async def answer(round_id: str, request: Request, submission: EscapeAnswer):
+            game = await owned_round(request, round_id)
+            result = game.answer(submission)
+            save(game)
+            return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+        @router.post('/v1/escape/rounds/{round_id}/finish')
+        async def finish(round_id: str, request: Request, result: EscapeFinish):
+            game = await owned_round(request, round_id)
+            close(game, result.outcome == 'escaped')
+            if game.reward:
+                await game.reward.attempted.wait()
+            receipt = game.reward.fields() if game.reward else dict(reward_status='confirmed', account_xp=game.confirmed_xp or 0)
+            if receipt['reward_status'] == 'confirmed' and game.confirmed_xp is None:
+                game.confirmed_xp = receipt['account_xp']
+                journal.save(game)
+            # Once closed, the same PDF can be replayed locally in practice mode.
+            return JSONResponse(dict(correct_indices=game.keys, **receipt), headers={'Cache-Control': 'no-store'})
 
     @router.post('/v1/escape/quizzes')
     async def prepare(request: Request, difficulty: Difficulty,
-                      start_page: str | None = None, end_page: str | None = None):
+                      start_page: str | None = None, end_page: str | None = None, ranked: bool = False):
         owner = None
         if not relay_only and 'authorization' in request.headers:
-            try:
-                account = await read_account(request.headers['authorization'], accounts)
-                owner = account.user_id
-            except LobbyClose as exc:
-                raise QuizError(exc.reason, '로그인 상태를 확인해 주세요.', {4401:401, 4403:403}.get(exc.code,503)) from exc
+            owner = await player(request)
         else:
             authorize(request, 'application/pdf')
+        if ranked and (not owner or difficulty != 'timeattack'):
+            raise QuizError('ranked_pool_required', '로그인 후 10문제 세트를 준비해 주세요.', 400)
         if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/pdf':
             raise QuizError('unsupported_file', 'PDF 파일을 선택해 주세요.', 415)
         if not hosted and not settings.api_key:
@@ -115,7 +299,17 @@ def escape_router(settings, accounts, hosted, use_budget, read_body, slots, auth
                 questions = validate_sheets(payload, difficulty, pages)
                 for question in questions:
                     question['source_page'] += first - 1
-                return JSONResponse(dict(questions=questions, difficulty=difficulty, total_pages=total),
+                response = dict(questions=questions, difficulty=difficulty, total_pages=total)
+                if ranked:
+                    secrets.SystemRandom().shuffle(questions)
+                    game = EscapeRound(owner, [q['correct_index'] for q in questions])
+                    for question in questions:
+                        question['correct_index'] = -1
+                        question.pop('source_quote')
+                    save(game)
+                    rounds[game.id] = game
+                    response['round_id'] = game.id
+                return JSONResponse(response,
                                     headers={'Cache-Control':'no-store'})
         except TimeoutError as exc:
             raise QuizError('generation_timeout', '문제 준비가 지연됩니다. 다시 시도해 주세요.', 504) from exc

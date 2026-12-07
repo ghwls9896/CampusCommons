@@ -199,6 +199,15 @@ namespace CampusCommons.Quiz
             if (state == null || state.message != latest.message || state.can_upload != latest.can_upload ||
                 state.DifficultyLabel != latest.DifficultyLabel || state.Self.ready != latest.Self.ready ||
                 state.players.Length != latest.players.Length) boardDirty = true;
+            if (latest.phase == "results" && latest.results != null)
+                foreach (var row in latest.results)
+                {
+                    var prior = state?.results == null || newRound ? null : Array.Find(state.results, r => r.slot == row.slot);
+                    if (prior?.reward_status == row.reward_status) continue;
+                    boardDirty = true;
+                    if (row.slot == latest.self_slot && row.reward_status == "confirmed" && row.account_xp > 0)
+                        _ = AccountGate.Instance?.Session?.RefreshRewardProfileAsync(accountId);
+                }
             if (newRound || latest.phase == "waiting" || latest.phase == "playing")
                 ClearPdf();
             state = latest;
@@ -588,6 +597,13 @@ namespace CampusCommons.Quiz
                 string score = weighted ? Score(result.earned_points, result.max_points) : Score(result.score, 30);
                 theme.Line((result.slot == state.self_slot ? "나  " : "상대  ") + result.nickname +
                     "   ·   " + score + (weighted ? "   ·   경기 XP " + result.xp : ""), 25, true, true);
+                if (result.slot == state.self_slot)
+                {
+                    if (result.reward_status == "confirmed")
+                        theme.Line($"계정 경험치 +{result.account_xp} XP", 22, true);
+                    else if (result.reward_status == "pending") theme.Line("계정 경험치 지급 확인 중…", 22);
+                    else if (result.reward_status == "unconfirmed") theme.Line("계정 경험치 지급 여부를 확인하지 못했습니다.", 22);
+                }
                 string accuracy = weighted ? $"종합 정확도 {result.accuracy_percent:0.00}%" :
                     $"정답률 {result.accuracy:0.#}% ({result.correct}/3)";
                 theme.Line(accuracy + "    ·    풀이 시간 " + Duration(result.elapsed_ms), 22);

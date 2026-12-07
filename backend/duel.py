@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass, field
 import math
 import secrets
+import sqlite3
 import time
 
 import httpx
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lobby import Account, LobbyClose, read_account
+from progression import RoundReward
 from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
@@ -84,6 +86,7 @@ class Round:
         self.message = ''
         self.failed_at = ''
         self.results = []
+        self.rewards = []
         self.target_level = 0
         self.job = None
 
@@ -216,7 +219,7 @@ class Duel:
             elif any(sheet.applied_level is None for sheet in rd.sheets):
                 difficulty_mode = 'standard'
         return {'difficulty_mode': difficulty_mode, 'phase': phase, 'round_id': rd.id, 'self_slot': seat.slot, 'players': players, 'review': review,
-                'question': question, 'remaining_ms': remain, 'results': rd.results,
+                'question': question, 'remaining_ms': remain, 'results': [dict(row, **reward.fields()) for row, reward in zip(rd.results, rd.rewards)] if phase == 'results' else [],
                 'message': rd.message, 'target_level': rd.target_level,
                 'can_upload': rd.phase == 'upload' or (rd.phase == 'error' and rd.failed_at == 'generating')}
 
@@ -283,6 +286,15 @@ class Duel:
                 rd.phase = 'playing'
             else:
                 rd.results = [self.summary(self.seats[i], rd.sheets[i]) for i in range(2)]
+                # Older hosted generators used standard difficulty for both players.
+                level = 1 if self.hosted_quiz and rd.sheets[0].applied_level is None else rd.target_level
+                for i in range(len(rd.rewards), len(rd.results)):
+                    try:
+                        reward = RoundReward(self.seats[i].account.user_id, 'quiz', rd.id,
+                                             rd.results[i]['xp'], str(level), True)
+                    except (sqlite3.Error, OSError) as exc:
+                        raise QuizError('settlement_unavailable', '대결 결과를 저장하지 못했습니다. 다시 시도해 주세요.', 503) from exc
+                    rd.rewards.append(reward)
                 rd.phase = 'results'
         except asyncio.CancelledError:
             raise

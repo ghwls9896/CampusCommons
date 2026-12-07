@@ -204,7 +204,12 @@ def test_deadlines_expire_without_client_answers_or_local_clock(game):
         assert game.graded == []
 
 
-def test_precise_accuracy_scores_weights_and_server_timed_xp(game):
+def test_precise_accuracy_scores_weights_and_server_timed_xp(game, monkeypatch):
+    grants = []
+    async def grant(uid, source, event_id, units, mode, success):
+        grants.append((str(uid), source, event_id, units, mode, success))
+        return 8
+    monkeypatch.setattr('progression.grant_reward', grant)
     game.grade_accuracy = [41.25, 72.5]
     with game.open():
         game.prepare()
@@ -222,7 +227,11 @@ def test_precise_accuracy_scores_weights_and_server_timed_xp(game):
         assert (result['earned_points'], result['max_points'], result['accuracy_percent'], result['xp']) == (6.86, 10, 68.62, 61)
         assert [(s['accuracy_percent'], s['earned_points'], s['max_points'], s['elapsed_ms'], s['xp']) for s in result['stages']] == [
             (100, 2, 2, 5_000, 19), (41.25, 1.24, 3, 15_000, 11), (72.5, 3.62, 5, 55_000, 31)]
-        wrong = game.state(1)['results'][1]['stages'][0]
+        results = game.state(1)['results']
+        assert [(row['account_xp'], row['reward_status']) for row in results] == [(8, 'confirmed')] * 2
+        assert grants == [(game.accounts.profiles[game.credentials[i]]['user_id'], 'quiz',
+                           game.round_id, row['xp'], '7', True) for i, row in enumerate(results)]
+        wrong = results[1]['stages'][0]
         assert wrong['accuracy_percent'] == wrong['earned_points'] == wrong['xp'] == 0
 
 

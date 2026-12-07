@@ -19,6 +19,7 @@ namespace CampusCommons.Account
   CancellationTokenSource lifetime=new CancellationTokenSource();
   int generation;string access,refresh;long expires;
   Task refreshTask;
+  readonly SemaphoreSlim profileCalls = new SemaphoreSlim(1,1);
   public AuthUser User {get;private set;}
   public string UserId=>User?.id;
   public AccountProfile Profile {get;private set;}
@@ -88,19 +89,39 @@ namespace CampusCommons.Account
     if(response?.user?.id!=UserId)throw new AccountException(401,"invalid_token");Accept(response,recovery);}
    catch(AccountException e){if(g==generation&&(e.Status==400||e.Status==401||e.Status==403))Clear();throw;}
   }
-  async Task<AccountProfile> ProfileCall(object body,CancellationToken ct)
+  async Task<AccountProfile> ProfileCall(object body, CancellationToken ct, string path = "/functions/v1/account")
   {
-   if(!HasSession||RecoveryPending)throw new AccountException(401,"not_signed_in");int g=generation;
-   using(var linked=CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token))
+   if (!HasSession || RecoveryPending) throw new AccountException(401, "not_signed_in");
+   int g = generation;
+   using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token))
    {
-    await EnsureFreshAsync(linked.Token);Current(g,linked.Token);if(!IsAuthenticated)throw new AccountException(401,"not_signed_in");
-    AccountProfile result;
-    try{result=await transport.SendAsync<AccountProfile>("POST","/functions/v1/account",body,access,linked.Token);}
-    catch(AccountException e){if(g==generation&&(e.Status==401||e.Status==403))Clear();throw;}
-    Current(g,linked.Token);
-    if(result==null||result.user_id!=UserId||result.level<1||result.level>15)throw new AccountException(502,"invalid_profile");
-    Profile=result;Changed?.Invoke();return result;
+    await profileCalls.WaitAsync(linked.Token);
+    try
+    {
+     await EnsureFreshAsync(linked.Token);
+     Current(g, linked.Token);
+     if (!IsAuthenticated) throw new AccountException(401, "not_signed_in");
+     var result = await transport.SendAsync<AccountProfile>("POST", path, body, access, linked.Token);
+     Current(g, linked.Token);
+     if (result == null || result.user_id != UserId || result.level < 1 || result.level > 15 ||
+         result.total_xp < 0 || result.equipment_version < 0 || result.equipped_mask < 0 || result.equipped_mask >= (1 << 11))
+      throw new AccountException(502, "invalid_profile");
+     Profile = result;
+     Changed?.Invoke();
+     return result;
+    }
+    catch (AccountException e) when (g == generation && (e.Status == 401 || (e.Status == 403 && path == "/functions/v1/account")))
+    {
+     Clear();
+     throw;
+    }
+    finally { profileCalls.Release(); }
    }
+  }
+  public Task<AccountProfile> EquipRewardAsync(int level, bool equipped, long version)
+  {
+   return ProfileCall(new EquipRewardRequest { p_level = level, p_equipped = equipped, p_version = version },
+                      CancellationToken.None, "/rest/v1/rpc/equip_reward");
   }
   public async Task<T> StudyCallAsync<T>(string expectedUser,object body,CancellationToken ct=default(CancellationToken)) where T:class
   {
@@ -115,6 +136,13 @@ namespace CampusCommons.Account
    }
   }
   public Task<AccountProfile> ReadProfileAsync(CancellationToken ct=default(CancellationToken))=>ProfileCall(new ReadRequest(),ct);
+  public async Task RefreshRewardProfileAsync(string expectedUser)
+  {
+   if (expectedUser != UserId || !IsAuthenticated) return;
+   try { await ReadProfileAsync(); }
+   catch (OperationCanceledException) { }
+   catch (AccountException) { /* The normal in-world refresh retries transient failures. */ }
+  }
   public async Task<ClientWebSocket> OpenLobbyAsync(string expectedUser, CancellationToken ct)
   {
    ct.ThrowIfCancellationRequested();

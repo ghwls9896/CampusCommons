@@ -5,7 +5,7 @@ export interface Dependencies {
 }
 class InputError extends Error { constructor(public status:number,public code:string){super(code);} }
 function reply(data:unknown,status=200):Response {return Response.json(data,{status,headers:{'Cache-Control':'no-store'}});}
-async function readBody(req:Request):Promise<Record<string,unknown>> {
+export async function readBody(req:Request):Promise<Record<string,unknown>> {
  const reader=req.body?.getReader();if(!reader)throw new InputError(400,'invalid_request');
  let size=0;const parts:Uint8Array[]=[];
  try { while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;

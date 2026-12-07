@@ -15,7 +15,7 @@ if __name__ == '__main__':
         resource.setrlimit(resource.RLIMIT_CPU, (18, 18))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            doc = game.upload(UploadFile(filename='study.pdf', file=sys.stdin.buffer))
+            doc = game.upload(UploadFile(filename='study.pdf', file=sys.stdin.buffer), *map(int, sys.argv[1:]))
         session = game.get_session(doc['session_id'])
         json.dump([doc, session.pages, session.concept_labels], sys.stdout, ensure_ascii=False)
     except HTTPException as exc:

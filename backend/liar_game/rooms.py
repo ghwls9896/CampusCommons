@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 import hashlib
 import os
 import secrets
+import sqlite3
 import time
 import sys
 import json
@@ -15,7 +16,10 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from lobby import LobbyClose, read_account
+from progression import RoundReward
 from . import app as game
+
+VOTING_SECONDS = 60
 
 
 def enabled():
@@ -40,13 +44,16 @@ class Join(BaseModel):
     code: str = Field(min_length=10, max_length=10)
 
 
-def parse_upload(pdf):
+def parse_upload(pdf, start=None, end=None):
     if not pdf.filename.lower().endswith('.pdf'):
         raise HTTPException(400, 'PDF 파일이 필요합니다.')
     file = pdf.file
     file.seek(0)
     try:
-        parsed = subprocess.run([sys.executable, '-m', 'liar_game.pdf_worker'],
+        args = [sys.executable, '-m', 'liar_game.pdf_worker']
+        if start is not None and end is not None:
+            args.extend([str(start), str(end)])
+        parsed = subprocess.run(args,
                                 stdin=file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env={'PYTHONUTF8': '1'}, cwd=Path(__file__).resolve().parents[1],
                                 timeout=25, check=True)
@@ -56,7 +63,7 @@ def parse_upload(pdf):
     if len(result) == 2:
         raise HTTPException(*result)
     doc, pages, labels = result
-    game.SESSIONS[doc['session_id']] = game.Session(pages=pages, concept_labels=labels)
+    game.SESSIONS[doc['session_id']] = game.Session(pages=pages, concept_labels=labels, first_page=start or 1)
     return doc
 
 
@@ -100,17 +107,19 @@ def router(transport, verify=None):
         return room
 
     @api.post('/upload')
-    async def upload(request: Request, uid=Depends(player)):
+    async def upload(request: Request, start_page: int | None = None, end_page: int | None = None, uid=Depends(player)):
+        if (start_page is None) != (end_page is None):
+            raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
         size = request.headers.get('content-length', '')
         if not size.isdecimal() or int(size) > game.MAX_UPLOAD + 65536:
-            raise HTTPException(413, '40MB 이하 PDF를 올려 주세요.')
+            raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
         if uploads.locked() or len(rooms) >= 16:
             raise HTTPException(429, '자료 처리 중입니다. 잠시 후 다시 시도하세요.')
         async with uploads:
             async with request.form(max_files=1, max_fields=0) as form:
                 if not getattr(form.get('pdf'), 'filename', None):
                     raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                doc = await run_in_threadpool(parse_upload, form['pdf'])
+                doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
             sid = doc['session_id']
             rooms[sid] = dict(host=uid, members={uid}, code=None, votes={})
             asyncio.get_running_loop().call_later(3600, expire, sid)
@@ -133,7 +142,8 @@ def router(transport, verify=None):
             data = await run_in_threadpool(game.start, r)
             access(r, uid, True)
             code = secrets.token_hex(5).upper()
-            room.update(chat=[], players=[uid], sent={}, members={uid}, code=code, data=data, votes={}, ready=asyncio.Event())
+            room.update(chat=[], players=[uid], sent={}, members={uid}, code=code, data=data,
+                        votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
             return dict(data, code=code)
 
     @api.post('/join')
@@ -184,15 +194,31 @@ def router(transport, verify=None):
         if g.progress != 7:
             raise HTTPException(409, '발언을 모두 듣고 투표해 주세요.')
         votes, ready = room['votes'], room['ready']
-        if not votes:
-            asyncio.get_running_loop().call_later(60, ready.set)
-        # Late players can see the reveal, but their vote does not alter totals.
+        now = time.monotonic()
+        deadline = room['voting_until'] or now + VOTING_SECONDS
+        if now >= deadline:
+            ready.set()
+        # A replay always returns the voter's first choice. Late votes earn nothing.
         counted = uid in votes or not ready.is_set()
-        chosen = votes.setdefault(uid, r.candidate) if counted else r.candidate
+        chosen = votes.get(uid, r.candidate)
+        if counted and uid not in votes:
+            try:
+                room['rewards'][uid] = RoundReward(uid, 'liar', g.id, 1, '', chosen == g.liar,
+                                                   reveal=ready, reveal_delay=deadline - now)
+            except (sqlite3.Error, OSError) as exc:
+                raise HTTPException(503, '투표를 저장할 수 없습니다. 다시 시도해 주세요.') from exc
+            if not votes:
+                room['voting_until'] = deadline
+                asyncio.get_running_loop().call_later(max(0, deadline - time.monotonic()), ready.set)
+            votes[uid] = chosen
+        reward = room['rewards'].get(uid)
         if votes.keys() == room['members']:
             ready.set()
         await ready.wait()
-        return dict(late=not counted, chosen=chosen, chosen_name=game.NAMES[chosen], correct=chosen==g.liar,
+        if reward:
+            await reward.attempted.wait()
+        fields = reward.fields() if reward else {'reward_status': 'ineligible', 'account_xp': 0}
+        return dict(**fields, late=not counted, chosen=chosen, chosen_name=game.NAMES[chosen], correct=chosen==g.liar,
                     liar=g.liar, liar_name=game.NAMES[g.liar], concept=g.concept,
                     liar_concept=g.liar_concept, counts=[list(votes.values()).count(i) for i in range(6)],
                     **g.comparison)

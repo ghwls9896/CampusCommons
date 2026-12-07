@@ -25,13 +25,6 @@ namespace CampusCommons.Multiplayer
         }
     }
 
-    [Serializable]
-    internal sealed class LobbyBackRewards
-    {
-        public string type = "back_rewards";
-        public int mask;
-    }
-
     // Unity fills these public fields from the #45 wire format.
 #pragma warning disable 0649
     [Serializable]
@@ -63,8 +56,8 @@ namespace CampusCommons.Multiplayer
         int nextSequence;
         LobbyMove last;
         LobbyAppearance lastAppearance;
-        int lastBackRewards;
-        public bool SupportsBackRewards { get; private set; }
+        AccountProfile lastProfile;
+        bool supportsProfileChanges;
         public bool SupportsAppearance { get; private set; }
 
         public void Stop()
@@ -77,7 +70,7 @@ namespace CampusCommons.Multiplayer
 
         // LateUpdate invokes this at most ten times per second. A slow send drops
         // intermediate poses, so it cannot build a queue of stale positions.
-        public void Publish(LobbyMove pose, LobbyAppearance appearance, int backRewards)
+        public void Publish(LobbyMove pose, LobbyAppearance appearance, AccountProfile profile)
         {
             if (!pendingSend.IsCompleted || socket?.State != WebSocketState.Open) return;
             string style = null, movement = null, rewards = null;
@@ -86,10 +79,11 @@ namespace CampusCommons.Multiplayer
                 style = JsonUtility.ToJson(appearance);
                 lastAppearance = appearance;
             }
-            if (SupportsBackRewards && backRewards != lastBackRewards)
+            if (supportsProfileChanges && (lastProfile?.equipment_version != profile.equipment_version ||
+                lastProfile?.level != profile.level || lastProfile?.nickname != profile.nickname))
             {
-                rewards = JsonUtility.ToJson(new LobbyBackRewards { mask = backRewards });
-                lastBackRewards = backRewards;
+                rewards = "{\"type\":\"profile_changed\"}";
+                lastProfile = profile;
             }
             if (pose.ChangedSince(last))
             {
@@ -149,7 +143,7 @@ namespace CampusCommons.Multiplayer
                     if (frame?.type == "welcome")
                     {
                         SupportsAppearance = frame.appearance_version == 1;
-                        SupportsBackRewards = frame.back_rewards_version == 1;
+                        supportsProfileChanges = frame.back_rewards_version >= 2;
                     }
                     apply(frame);
                     if (frame.type == "welcome") lifetime.CancelAfter(Timeout.Infinite);

@@ -13,7 +13,13 @@ def test_closed_by_default(monkeypatch):
     assert not enabled()
 
 
-def test_two_players():
+def test_two_players(monkeypatch):
+    grants = []
+    async def grant(uid, source, event_id, units, mode, success):
+        grants.append((uid, source, event_id, units, mode, success))
+        return 8 if success else 3
+    monkeypatch.setattr('progression.grant_reward', grant)
+    monkeypatch.setattr('liar_game.rooms.VOTING_SECONDS', .1)
     async def run():
         app = FastAPI()
         async def account(request):
@@ -40,9 +46,19 @@ def test_two_players():
             assert (await post('chat','c',text='private',**ids)).status_code==403
             assert (await post('chat','a',text='누구일까?',**ids)).status_code==200
             assert '누구일까?' in (await post('state','b',**ids)).json()['chat']
-            votes = await asyncio.gather(post('vote',candidate=1,**ids),post('vote','b',candidate=2,**ids))
-            assert [v.json()['chosen'] for v in votes]==[1,2]
-            assert votes[0].json()['liar']==votes[1].json()['liar']
+            assert (await post('join','c',code=initial['code'])).is_success
+            correct = game.get_session(start['session_id']).game.liar
+            wrong = (correct + 1) % 6
+            votes = await asyncio.gather(post('vote',candidate=correct,**ids), post('vote','b',candidate=wrong,**ids))
+            assert [v.json()['chosen'] for v in votes] == [correct, wrong]
+            assert [v.json()['account_xp'] for v in votes] == [8, 3]
+            assert all(v.json()['reward_status'] == 'confirmed' for v in votes)
+            replay = await post('vote', candidate=wrong, **ids)
+            assert replay.json() == votes[0].json()
+            late = (await post('vote', 'c', candidate=correct, **ids)).json()
+            assert late['late'] and late['account_xp'] == 0 and late['reward_status'] == 'ineligible'
+            assert sorted(grants) == [
+                ('a', 'liar', initial['round_id'], 1, '', True), ('b', 'liar', initial['round_id'], 1, '', False)]
     asyncio.run(run())
 
 

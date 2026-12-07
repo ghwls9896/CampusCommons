@@ -17,7 +17,6 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from app import create_app
-from lobby import BackRewards
 
 
 class Accounts:
@@ -142,40 +141,39 @@ def test_stationary_appearance_changes_and_late_join_get_the_current_outfit(live
             assert next(p for p in late['players'] if p['id'] == aid) == latest
 
 
-@pytest.mark.parametrize(('level', 'shared'), [(9, 0), (10, 32), (11, 96), (14, 608), (15, 1120)])
-def test_back_rewards_at_each_unlock(level, shared):
-    every_inventory_slot = (1 << 11) - 1
-    assert BackRewards(type='back_rewards', mask=every_inventory_slot).for_level(level) == shared
-
-
-def test_stationary_back_rewards_in_both_directions_and_on_late_join(live_lobby, accounts):
+def test_account_equipment_and_level_reach_stationary_peers_late_join_and_reconnect(live_lobby, accounts):
     first, second, late_token = (accounts.issue(n) for n in (1, 2, 3))
-    accounts.profiles[first]['level'] = 11
-    accounts.profiles[second]['level'] = 15
-    cape, glow, small, final = 32, 64, 512, 1024
+    accounts.profiles[first].update(level=14, equipped_mask=1023)
+    accounts.profiles[second].update(level=5, equipped_mask=1)
 
     def equipment(players):
-        return {p['id']: p.get('back_rewards', 0) for p in players}
+        return {p['id']: (p['level'], p.get('back_rewards', 0)) for p in players}
 
     with join(live_lobby, first) as (a, aw), join(live_lobby, second) as (b, bw):
-        assert aw.get('back_rewards_version') == bw.get('back_rewards_version') == 1
+        assert aw['back_rewards_version'] == bw['back_rewards_version'] == 2
         aid, bid = aw['self_id'], bw['self_id']
-        assert equipment(bw['players']) == {aid: 0, bid: 0}
-        # The server keeps only unlocked equipment. Both avatars are stationary.
-        a.send(json.dumps({'type': 'back_rewards', 'mask': cape | glow | final}))
-        b.send(json.dumps({'type': 'back_rewards', 'mask': small}))
-        expected = {aid: cape | glow, bid: small}
-        for socket in (a, b):
-            wait_roster(socket, lambda players: equipment(players) == expected)
+        assert equipment(bw['players']) == {aid: (14, 1023), bid: (5, 1)}
+        # Final wings replace small wings. Each client can only request its own profile reread.
+        accounts.profiles[first].update(level=15, equipped_mask=1535)
+        accounts.profiles[second]['equipped_mask'] = 0
+        for peer in (a, b):
+            peer.send(json.dumps({'type': 'profile_changed'}))
+        expected = {aid: (15, 1535), bid: (5, 0)}
+        for peer in (a, b):
+            wait_roster(peer, lambda players: equipment(players) == expected)
         with join(live_lobby, late_token) as (_, late):
-            assert equipment(late['players'])[aid] == cape | glow
-            assert equipment(late['players'])[bid] == small
-        b.send(json.dumps({'type': 'back_rewards', 'mask': final | small | glow}))
-        wait_roster(a, lambda players: equipment(players) == {aid: cape | glow, bid: final})
-        a.send(json.dumps({'type': 'back_rewards', 'mask': 0}))
-        wait_roster(b, lambda players: equipment(players) == {aid: 0, bid: final})
-    with join(live_lobby, second) as (_, again):
-        assert equipment(again['players']) == {again['self_id']: 0}
+            assert equipment(late['players'])[aid] == (15, 1535)
+        accounts.profiles[first]['equipped_mask'] = 0
+        a.send(json.dumps({'type': 'profile_changed'}))
+        wait_roster(b, lambda players: equipment(players).get(aid) == (15, 0))
+    with join(live_lobby, first) as (_, again):
+        assert equipment(again['players']) == {again['self_id']: (15, 0)}
+
+
+def test_client_cannot_publish_an_equipment_mask(live_lobby, accounts):
+    with join(live_lobby, accounts.issue(1)) as (peer, _):
+        peer.send(json.dumps({'type': 'profile_changed', 'mask': 2047}))
+        assert_close(peer, 1008, 'invalid_move')
 
 
 @pytest.mark.parametrize('changes', [{'colors': [0]}, {'body': 2}, {'items': ['../outside'] * 5}])

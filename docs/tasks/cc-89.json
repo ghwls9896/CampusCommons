@@ -1,0 +1,7 @@
+{
+  "id": "cc-89", "title": "네 공간 경험치와 계정별 보상 장착", "owner": "HIGHCHOI",
+  "branch": "codex/account-xp-rewards", "issue": "https://github.com/ghwls9896/CampusCommons/issues/89",
+  "scope": [".gitignore", "Assets/Account/", "Assets/Multiplayer/", "Assets/TeamProgression/", "Assets/QuizRoom/", "Assets/LiarGame/Scripts/", "Assets/StudyImmersive/Scripts/", "backend/", "supabase/", "docs/account/GAME_PROGRESSION.md", "docs/multiplayer/LOBBY.md"],
+  "shared_files": ["backend/app.py"], "depends_on": ["#82", "#88"],
+  "validation": ["PostgreSQL 권한·중복·레벨·장착 경계", "방별 백엔드 테스트와 두 클라이언트 로비 검사", "Unity 6000.4.5f1 Play Mode와 macOS 배포 빌드"]
+}

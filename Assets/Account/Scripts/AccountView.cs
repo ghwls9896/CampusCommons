@@ -247,7 +247,10 @@ namespace CampusCommons.Account
    GUILayout.EndHorizontal();
 
    GUILayout.Space(10);
-   GUILayout.Label($"Lv.{profile.level}/15", label);
+   var xp = $"누적 {profile.total_xp:N0} XP";
+   if (profile.level < 15 && profile.next_level_total_xp > profile.total_xp)
+    xp += $"   ·   다음 레벨까지 {profile.next_level_total_xp - profile.total_xp:N0} XP";
+   GUILayout.Label($"Lv.{profile.level}/15   ·   {xp}", label);
    GUILayout.BeginHorizontal();
    GUILayout.Label("닉네임  " + profile.nickname, label);
    if (!editingNickname && GUILayout.Button("닉네임 수정", button, GUILayout.Width(128)))
