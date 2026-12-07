@@ -23,6 +23,7 @@ namespace CampusCommons.Quiz
         CancellationTokenSource visit;
         QuizDuelState state;
         string ticket, accountId;
+        string coinReceiptLabel;
         bool acting;
         int actionVersion;
         double receivedAt;
@@ -188,6 +189,7 @@ namespace CampusCommons.Quiz
         void Apply(QuizDuelState latest)
         {
             bool newRound = state == null || latest.round_id != state.round_id;
+            if (newRound) coinReceiptLabel = null;
             if (newRound || latest.phase != state.phase || latest.question?.level != state.question?.level)
             {
                 savedChoice = selected = -1; savedText = draft = "";
@@ -205,8 +207,11 @@ namespace CampusCommons.Quiz
                     var prior = state?.results == null || newRound ? null : Array.Find(state.results, r => r.slot == row.slot);
                     if (prior?.reward_status == row.reward_status) continue;
                     boardDirty = true;
-                    if (row.slot == latest.self_slot && row.reward_status == "confirmed" && row.account_xp > 0)
+                    if (row.slot == latest.self_slot && row.reward_status == "confirmed")
+                    {
                         _ = AccountGate.Instance?.Session?.RefreshRewardProfileAsync(accountId);
+                        _ = ShowRoundCoins(latest.round_id, accountId);
+                    }
                 }
             if (newRound || latest.phase == "waiting" || latest.phase == "playing")
                 ClearPdf();
@@ -214,6 +219,18 @@ namespace CampusCommons.Quiz
             if (picker != null && (newRound || !latest.can_upload || (latest.Self.ready && latest.phase != "error")))
                 CancelPicker();
             receivedAt = Time.realtimeSinceStartupAsDouble;
+        }
+
+        async Task ShowRoundCoins(string roundId, string owner)
+        {
+            var session = AccountGate.Instance?.Session;
+            if (session == null) return;
+            // Apply installs the new board state before the receipt is rendered.
+            await Task.Yield();
+            int? amount = await session.ReadRoundCoinsAsync(owner, "quiz", roundId);
+            if (!this || state?.round_id != roundId || accountId != owner || session.UserId != owner) return;
+            coinReceiptLabel = amount.HasValue ? $"코인 +{amount.Value}" : "코인은 상점 잔액에서 확인";
+            boardDirty = true;
         }
 
         void ClearPdf()
@@ -600,7 +617,7 @@ namespace CampusCommons.Quiz
                 if (result.slot == state.self_slot)
                 {
                     if (result.reward_status == "confirmed")
-                        theme.Line($"계정 경험치 +{result.account_xp} XP", 22, true);
+                        theme.Line($"계정 경험치 +{result.account_xp} XP · {coinReceiptLabel ?? "코인 확인 중…"}", 22, true);
                     else if (result.reward_status == "pending") theme.Line("계정 경험치 지급 확인 중…", 22);
                     else if (result.reward_status == "unconfirmed") theme.Line("계정 경험치 지급 여부를 확인하지 못했습니다.", 22);
                 }

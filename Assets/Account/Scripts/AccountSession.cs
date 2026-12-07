@@ -32,7 +32,7 @@ namespace CampusCommons.Account
   public void Clear()
   {
    generation++;lifetime.Cancel();lifetime.Dispose();lifetime=new CancellationTokenSource();
-   access=refresh=null;expires=0;User=null;Profile=null;RecoveryPending=false;refreshTask=null;
+   access=refresh=null;expires=0;User=null;Profile=null;Shop=null;RecoveryPending=false;refreshTask=null;
    ClearAvatarSave();Changed?.Invoke();
   }
   void Current(int expected,CancellationToken ct){ct.ThrowIfCancellationRequested();if(generation!=expected)throw new OperationCanceledException();}

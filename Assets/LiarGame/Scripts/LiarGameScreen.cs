@@ -727,6 +727,8 @@ namespace CampusCommons.LiarGame
 
         private void BeginRound(LiarGameBackend.StartResponse response)
         {
+            voteRoundId = response.round_id;
+            voteCoinLabel = null;
             names = response.names;
             lines = response.lines;
             progress = response.progress;
@@ -857,11 +859,26 @@ namespace CampusCommons.LiarGame
         }
 
         private string votingUser;
+        private string voteRoundId;
+        private string voteCoinLabel;
         private void AcceptVoteResult(LiarGameBackend.VoteResponse response)
         {
             result = response;
-            if (response.reward_status == "confirmed" && response.account_xp > 0)
+            if (response.reward_status == "confirmed")
+            {
                 _ = Account.AccountGate.Instance?.Session?.RefreshRewardProfileAsync(votingUser);
+                _ = ReadVoteCoins(response, votingUser, voteRoundId);
+            }
+        }
+
+        private async System.Threading.Tasks.Task ReadVoteCoins(LiarGameBackend.VoteResponse vote, string owner, string round)
+        {
+            var session = Account.AccountGate.Instance?.Session;
+            if (session == null) return;
+            int? amount = await session.ReadRoundCoinsAsync(owner, "liar", round);
+            if (!this || result != vote || voteRoundId != round || session.UserId != owner) return;
+            voteCoinLabel = amount.HasValue ? $"코인 +{amount.Value}" : "코인은 상점 잔액에서 확인";
+            if (page == Page.Result) Render();
         }
 
         private void SubmitVote(int index)
@@ -937,7 +954,7 @@ namespace CampusCommons.LiarGame
                 31, result.correct ? Gold : Negative, FontStyles.Bold);
             Label(content, $"내 선택 · {result.chosen_name}    실제 라이어 · {result.liar_name}", 21, Muted);
             if (result.reward_status == "confirmed")
-                Label(content, $"계정 경험치 +{result.account_xp} XP", 22, Gold);
+                Label(content, $"계정 경험치 +{result.account_xp} XP · {voteCoinLabel ?? "코인 확인 중…"}", 22, Gold);
             else if (result.reward_status == "pending") Label(content, "계정 경험치 지급 확인 중…", 20, Muted);
             else if (result.reward_status == "unconfirmed") Label(content, "계정 경험치 지급 여부를 확인하지 못했습니다.", 20, Muted);
             var comparison = CardPanel(content);

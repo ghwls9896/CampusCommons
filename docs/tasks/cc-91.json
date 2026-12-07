@@ -1,0 +1,21 @@
+{
+  "id": "cc-91",
+  "title": "방별 코인 정산과 계정별 상점 구매",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-75-shop-coins",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/91",
+  "scope": [
+    "Assets/Account/Scripts/", "Assets/LiarGame/Scripts/LiarGameScreen.cs",
+    "Assets/QuizRoom/Scripts/QuizRoom.cs", "Assets/StudyImmersive/Scripts/EscapeGame.Pdf.cs",
+    "Assets/TeamAvatar/LibraryAvatarCustomizerUI.cs", "Assets/TeamInventory/LibraryInventoryUI.cs",
+    "Assets/TeamShop/", "docs/account/SHOP_COINS.md",
+    "supabase/migrations/20261207052918_shop_coins.sql", "supabase/tests/database/shop_coins.test.sql"
+  ],
+  "shared_files": [],
+  "depends_on": ["#75", "#88", "#90"],
+  "validation": [
+    "PostgreSQL 기존 XP 및 코인 적립·구매·권한·동시성 검사",
+    "Sunbox 남녀 아바타에서 상품·가격 대조와 Unity 6000.4.5f1 Play Mode 구매 흐름",
+    "운영 DB 읽기 전용 정합성 검사와 macOS Apple Silicon 배포 빌드"
+  ]
+}

@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using CampusCommons.GrandLibrary;
 using CampusCommons.Multiplayer;
+using CampusCommons.TeamShop;
 using CampusCommons.Webcam;
 using UnityEngine;
 namespace CampusCommons.Account
@@ -73,7 +74,8 @@ namespace CampusCommons.Account
   bool PlayerOverlayOpen()
   {
    if (!localPlayer) return false;
-   return (localPlayer.TryGetComponent(out LibraryInventoryUI inventory) && inventory.OwnsInput) ||
+   return (StyleShopRuntime.Instance && StyleShopRuntime.Instance.IsOpen) ||
+       (localPlayer.TryGetComponent(out LibraryInventoryUI inventory) && inventory.OwnsInput) ||
        (localPlayer.TryGetComponent(out LibraryAvatarCustomizerUI avatar) && avatar.IsOpen);
   }
 
@@ -106,6 +108,7 @@ namespace CampusCommons.Account
    }
 
    lobbyPanel = LobbyPanel.My;
+   StyleShopRuntime.Instance?.RefreshWallet();
    var records = StudyRecordService.Instance;
    if (records)
    {
@@ -251,6 +254,7 @@ namespace CampusCommons.Account
    if (profile.level < 15 && profile.next_level_total_xp > profile.total_xp)
     xp += $"   ·   다음 레벨까지 {profile.next_level_total_xp - profile.total_xp:N0} XP";
    GUILayout.Label($"Lv.{profile.level}/15   ·   {xp}", label);
+   GUILayout.Label(StyleShopRuntime.Instance ? StyleShopRuntime.Instance.BalanceLabel : "코인 조회 대기", label);
    GUILayout.BeginHorizontal();
    GUILayout.Label("닉네임  " + profile.nickname, label);
    if (!editingNickname && GUILayout.Button("닉네임 수정", button, GUILayout.Width(128)))

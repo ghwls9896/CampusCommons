@@ -203,8 +203,15 @@ namespace CampusCommons.StudyImmersive
                 pool.rewardMessage = receipt.reward_status == "confirmed"
                     ? L($"계정 XP +{receipt.account_xp}", $"Account XP +{receipt.account_xp}")
                     : L("계정 XP 지급을 아직 확인하지 못했습니다.", "Account XP has not been confirmed yet.");
-                if (receipt.reward_status == "confirmed" && receipt.account_xp > 0)
+                if (receipt.reward_status == "confirmed")
+                {
                     _ = account.RefreshRewardProfileAsync(user);
+                    var coins = await account.ReadRoundCoinsAsync(user, "escape", pool.round_id);
+                    if (account.UserId != user || ct.IsCancellationRequested) return;
+                    pool.rewardMessage += coins.HasValue
+                        ? L($" · 코인 +{coins.Value}", $" · Coins +{coins.Value}")
+                        : L(" · 코인은 상점 잔액에서 확인", " · Check your shop balance for coins");
+                }
             }
             catch (Exception)
             {
