@@ -22,13 +22,30 @@ def test_two_players():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test/v1/liar/api/') as client:
             async def post(path, player='a', **body):
                 return await client.post(path, headers={'test-player': player}, json=body)
-            doc = await client.post('upload',headers={'test-player':'a'},
-                                    files={'pdf':('study.pdf', study_pdf())})
+            host = (await post('room')).json()
+            assert (await post('room')).json() == host
+            code = host['code']
+            waiting = (await post('join', 'b', code=code.lower())).json()
+            assert waiting['waiting'] and waiting['guest'] and 'concepts' not in waiting
+            assert (await post('join', 'c', code='NOT-A-CODE')).status_code == 404
+            query = dict(session_id=host['session_id'], start_page=1, end_page=1)
+            pdf = study_pdf()
+            async def upload(uid, params):
+                return await client.post('upload', params=params, content=pdf,
+                    headers={'test-player':uid, 'content-type':'application/pdf'})
+            assert (await upload('b', query)).status_code == 403
+            assert (await upload('a', dict(query, end_page=2))).status_code == 400
+            doc = await upload('a', query)
+            assert doc.status_code == 200 and doc.json()['code'] == code
+            assert doc.json()['session_id'] == waiting['session_id']
+            assert 'Stack' in doc.json()['concepts']
             start = dict(session_id=doc.json()['session_id'], first_concept='Stack', second_concept='Queue')
             assert (await post('start','b',**start)).status_code == 403
             with patch('liar_game.rooms.enabled',return_value=True), patch.dict('os.environ', LIAR_LLM_MODEL='test', LIAR_LLM_API_URL='mock'), patch.object(game,'prepare_dialogue',return_value=generated_round()) as generate:
                 initial = (await post('start',**start)).json()
-                friend = (await post('join','b',code=initial['code'])).json()
+                assert initial['code'] == code
+                assert (await upload('a', query)).status_code == 409
+                friend = (await post('join','b',code=code)).json()
                 assert friend['lines']==initial['lines'] and 'liar' not in friend
                 assert generate.call_count == 1
             ids = dict(session_id=start['session_id'], round_id=initial['round_id'])
@@ -43,6 +60,19 @@ def test_two_players():
             votes = await asyncio.gather(post('vote',candidate=1,**ids),post('vote','b',candidate=2,**ids))
             assert [v.json()['chosen'] for v in votes]==[1,2]
             assert votes[0].json()['liar']==votes[1].json()['liar']
+    asyncio.run(run())
+
+
+def test_upload_without_room_keeps_multipart_compatible():
+    async def run():
+        app = FastAPI()
+        async def account(request):
+            return 'host'
+        app.include_router(router(None, account))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test/v1/liar/api/') as client:
+            result = await client.post('upload', files={'pdf':('study.pdf', study_pdf())})
+            assert result.status_code == 200
+            assert result.json()['concepts'] and len(result.json()['code']) == 10
     asyncio.run(run())
 
 
