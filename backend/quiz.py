@@ -84,7 +84,7 @@ class Generation(BaseModel):
     questions: list[Question] = Field(max_length=3)
 
 
-def pdf_page_count(data: bytes) -> int:
+def read_pdf(data: bytes) -> tuple[PdfReader, int]:
     if not data.startswith(b'%PDF-'):
         raise QuizError('invalid_pdf', '올바른 PDF 파일을 선택해 주세요.')
     try:
@@ -94,11 +94,15 @@ def pdf_page_count(data: bytes) -> int:
         pages = len(reader.pages)
         if pages == 0:
             raise ValueError('empty PDF')
-        return pages
+        return reader, pages
     except QuizError:
         raise
     except Exception as exc:
         raise QuizError('invalid_pdf', 'PDF를 읽을 수 없습니다. 파일을 다시 저장해 주세요.') from exc
+
+
+def pdf_page_count(data: bytes) -> int:
+    return read_pdf(data)[1]
 
 
 def validate_pdf(data: bytes) -> int:
@@ -153,7 +157,7 @@ def copy_note_object(value, writer: PdfWriter, memo: dict, seen=frozenset()):
 
 
 def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[bytes, int, int, int]:
-    total = pdf_page_count(data)
+    reader, total = read_pdf(data)
     if start is None and end is None:
         first, last = 1, total
     elif start is None or end is None or not re.fullmatch(r'[0-9]+', start) or not re.fullmatch(r'[0-9]+', end):
@@ -169,7 +173,6 @@ def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[b
         raise QuizError('page_range_too_large', '한 번에 선택할 수 있는 범위는 1000페이지까지입니다.')
     if first == 1 and last == total:
         return data, total, first, last
-    reader = PdfReader(io.BytesIO(data))
     writer = PdfWriter()
     note_types={'/Text','/FreeText','/Highlight','/Underline','/Squiggly','/StrikeOut',
                 '/Ink','/Line','/Square','/Circle','/Polygon','/PolyLine','/Caret','/Stamp'}

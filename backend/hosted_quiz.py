@@ -1,5 +1,7 @@
 """Authenticated calls to the project's fixed quiz service endpoints."""
+import asyncio
 import os
+import time
 
 import httpx
 
@@ -91,6 +93,25 @@ class HostedQuiz:
 
 class OregonQuiz(HostedQuiz):
     ORIGIN = 'https://campuscommons-quiz-oregon.onrender.com'
+
+    def __init__(self, access_token):
+        super().__init__(access_token)
+        self.last_wake = float('-inf')
+        self.waking = None
+
+    def wake_on_entry(self):
+        now = time.monotonic()
+        if now - self.last_wake < 300 or (self.waking and not self.waking.done()):
+            return
+        self.last_wake = now
+        self.waking = asyncio.create_task(self._wake())
+
+    async def _wake(self):
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.get(self.ORIGIN + '/healthz', timeout=75, follow_redirects=False)
+        except httpx.RequestError:
+            pass  # The actual generation request can independently wake the relay.
 
     async def _post(self, client, path, **kwargs):
         # Only a blank, authenticated reservation reaches the durable daily counter.
