@@ -240,8 +240,8 @@ class Duel:
         try:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
-            async with self.worker, httpx.AsyncClient() as client:
-                for sheet in rd.sheets:
+            async def process(sheet, client):
+                async with self.worker:
                     if phase == 'generating' and not sheet.questions:
                         self.use_budget()
                         timeout = self.settings.generation_timeout + (90 if self.hosted_quiz else 0)
@@ -253,6 +253,7 @@ class Duel:
                                 target = other.applied_level if other else rd.target_level
                                 quiz = await self.hosted_quiz.generate(sheet.pdf, sheet.pages, client, target)
                                 sheet.applied_level = quiz.get('target_level')
+                                other = next((s for s in rd.sheets if s.questions), None)
                                 if other and sheet.applied_level != other.applied_level:
                                     raise QuizError('quiz_service_changed', '출제 중 서버 버전이 바뀌었습니다. 두 사람이 다시 착석해 주세요.', 503)
                             else:
@@ -265,6 +266,14 @@ class Duel:
                         timeout = self.settings.grading_timeout + (90 if self.hosted_quiz else 0)
                         async with asyncio.timeout(timeout):
                             sheet.points, sheet.accuracies, sheet.feedback = await self.score(sheet, client)
+
+            async with httpx.AsyncClient() as client:
+                # A failed sheet must not discard its peer's successful work on retry.
+                outcomes = await asyncio.gather(*(process(s, client) for s in rd.sheets),
+                                                return_exceptions=True)
+                for outcome in outcomes:
+                    if isinstance(outcome, BaseException):
+                        raise outcome
             if self.round is not rd:
                 return
             if phase == 'generating':
