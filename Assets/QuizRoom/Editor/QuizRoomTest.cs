@@ -247,6 +247,7 @@ namespace CampusCommons.Quiz.Editor
                 {
                     var state = Round("results", true);
                     state.self_slot = viewer;
+                    state.results_elapsed_ms = 700;
                     foreach (var person in state.players)
                     {
                         int slot=person.slot;
@@ -272,6 +273,17 @@ namespace CampusCommons.Quiz.Editor
                     var stage=(GameObject)type.GetField("stage",flags).GetValue(finale);
                     foreach(var person in state.players)
                     {
+                        var actorData = ((Array)type.GetField("actors",flags).GetValue(finale)).GetValue(person.slot);
+                        Transform FirstBone(string field) =>
+                            ((Transform[])actorData.GetType().GetField(field, flags).GetValue(actorData))[0];
+                        var arm = FirstBone("arms");
+                        var hand = FirstBone("hands") ?? arm.Find("Hand");
+                        Check(hand && (hand.position.y > arm.position.y) == (winner == person.slot), "Victory arm pose");
+                        var thigh = FirstBone("thighs");
+                        var knee = FirstBone("knees") ?? thigh.Find("Shoe");
+                        Vector3 leg = (knee.position - thigh.position).normalized;
+                        bool seated = Mathf.Abs(leg.z) > Mathf.Abs(leg.y);
+                        Check(seated == (winner >= 0 && winner != person.slot), "Seated defeat pose");
                         var actor=stage.transform.Find("Quiz participant "+person.slot);
                         Check(actor && actor.Find("CC Style Shop FX/01 - Small stars").gameObject.activeSelf==(person.slot==0) &&
                             actor.Find("CC Style Shop FX/04 - Soap bubbles").gameObject.activeSelf==(person.slot==1),"Shop FX owner");
