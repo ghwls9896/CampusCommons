@@ -126,6 +126,11 @@ namespace CampusCommons.Quiz
             {
                 int slot = participant.slot;
                 if (slot < 0 || slot >= chairs.Length || finale.HasActor(slot)) continue;
+                if (participant.look?.version == 1)
+                {
+                    finale.CaptureEquipped(slot, player.transform.Find("Student character"), participant);
+                    continue;
+                }
                 Transform source = slot == state.self_slot ? player.transform.Find("Student character") :
                     lobby && chairs[slot] ? lobby.QuizSeatVisual(chairs[slot].transform.position, participant.nickname) : null;
                 if (source) finale.Capture(slot, source, participant);
@@ -336,7 +341,9 @@ namespace CampusCommons.Quiz
             acting = true; actionVersion++; notice = "";
             try
             {
-                var latest = await QuizDuelApi.Request(ticket, HttpMethod.Post, path, payload, contentType, ct);
+                var look = contentType == "application/pdf"
+                    ? QuizFinaleLook.Capture(player.transform.Find("Student character")) : null;
+                var latest = await QuizDuelApi.Request(ticket, HttpMethod.Post, path, payload, contentType, ct, look);
                 ct.ThrowIfCancellationRequested();
                 Apply(latest);
             }

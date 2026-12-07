@@ -25,6 +25,8 @@ namespace CampusCommons.TeamShop
             public string[] equippedFx = Array.Empty<string>();
         }
 
+        internal int FinaleEffects => visualEffects?.EquippedMask ?? 0;
+
         public static StyleShopRuntime Instance { get; private set; }
         private const string KeyPrefix = "CampusCommons.StyleShop.TestGrant.v1.";
         private const int MaxFashionSlots = 24;

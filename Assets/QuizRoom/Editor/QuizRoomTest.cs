@@ -189,6 +189,7 @@ namespace CampusCommons.Quiz.Editor
                 }
                 Check(player.currentSpace == Portal.Space.Library && !room.BlocksMovement &&
                     !chair.occupant && room.Match == null, "Leaving retained quiz state");
+                CheckSharedFinales();
                 CheckQuizModels();
                 Check(!runtimeError, "Runtime errors were logged during quiz flow");
                 Debug.Log("PDF_QUIZ_ROOM_PASS"); Finish(0);
@@ -233,6 +234,63 @@ namespace CampusCommons.Quiz.Editor
         static void Apply(QuizDuelState state) =>
             typeof(QuizRoom).GetMethod("Apply", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(room, new object[] { state });
+
+        static void CheckSharedFinales()
+        {
+            var type = typeof(QuizRoom).Assembly.GetType("CampusCommons.Quiz.QuizFinale");
+            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            foreach (int winner in new[]{0,1,-1})
+            foreach (int viewer in new[]{0,1})
+            {
+                var finale = (IDisposable)Activator.CreateInstance(type, true);
+                try
+                {
+                    var state = Round("results", true);
+                    state.self_slot = viewer;
+                    foreach (var person in state.players)
+                    {
+                        int slot=person.slot;
+                        person.look=new QuizFinaleLook { version=1, rewards=slot==0 ? 0 : 1024,
+                            shop_effects=slot==0 ? 1 : 8,
+                            outfit = new CampusCommons.Multiplayer.LobbyAppearance {
+                                body=slot, items=new[]{slot == 1 ? "Blouse" : "", "", "", "", ""},
+                                colors=new[]{slot, 0, 0, 0, 0}
+                            }
+                        };
+                        type.GetMethod("CaptureEquipped",flags).Invoke(finale,new object[]{
+                            slot,player.transform.Find("Student character"),person });
+                    }
+                    state.results=state.players.Reverse().Select(person => new QuizDuelResult {
+                        nickname=person.nickname, slot=person.slot, score=person.slot==winner ? 10 : 5
+                    }).ToArray();
+                    Check((bool)type.GetMethod("Present",flags).Invoke(finale,new object[]{
+                        state,Vector3.zero,Camera.main }),"Shared finale did not start");
+                    Check((string)type.GetField("headline",flags).GetValue(finale)==
+                        (winner<0 ? "무승부" : state.players[winner].nickname+" 승리"),"Viewer-dependent result");
+                    Check((string)type.GetField("runnerUp",flags).GetValue(finale)==
+                        (winner<0 ? null : state.players[1-winner].nickname+" 패배"),"Viewer-dependent runner-up");
+                    var stage=(GameObject)type.GetField("stage",flags).GetValue(finale);
+                    foreach(var person in state.players)
+                    {
+                        var actor=stage.transform.Find("Quiz participant "+person.slot);
+                        Check(actor && actor.Find("CC Style Shop FX/01 - Small stars").gameObject.activeSelf==(person.slot==0) &&
+                            actor.Find("CC Style Shop FX/04 - Soap bubbles").gameObject.activeSelf==(person.slot==1),"Shop FX owner");
+                        Check(actor.GetComponentsInChildren<Transform>().Any(x=>x.name=="Lv15 - Ascension crown")==
+                            (person.slot==1),"Reward owner");
+                        if (Resources.Load<GameObject>("TeamAvatar/LibraryAvatar"))
+                        {
+                            var styleType=typeof(QuizRoom).Assembly.GetType("CampusCommons.Multiplayer.LobbyAvatarStyle");
+                            var style=Activator.CreateInstance(styleType,flags,null,new object[]{actor},null);
+                            var outfit=(CampusCommons.Multiplayer.LobbyAppearance)styleType.GetMethod("Capture",flags).Invoke(style,null);
+                            Check(outfit!=null && outfit.body==person.slot &&
+                                outfit.items.SequenceEqual(person.look.outfit.items) &&
+                                outfit.colors.SequenceEqual(person.look.outfit.colors),"Outfit owner");
+                        }
+                    }
+                }
+                finally { finale.Dispose(); }
+            }
+        }
 
         static void CheckQuizModels()
         {

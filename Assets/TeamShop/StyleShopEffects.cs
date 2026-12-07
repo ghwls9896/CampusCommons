@@ -75,6 +75,10 @@ namespace CampusCommons.TeamShop
 
         public bool IsValid => !disposed && model && root;
 
+        internal int EquippedMask => IsValid ?
+            (starGroup.activeSelf ? 1 : 0) | (heartGroup.activeSelf ? 2 : 0) |
+            (footprintGroup.activeSelf ? 4 : 0) | (bubbleGroup.activeSelf ? 8 : 0) : 0;
+
         // Parameter order intentionally matches the original StyleShopRuntime.Apply call.
         public void Apply(bool starOn, bool heartOn, bool footprintsOn, bool bubblesOn)
         {

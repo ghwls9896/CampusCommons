@@ -4,6 +4,13 @@ using UnityEngine;
 namespace CampusCommons.TeamProgression
 {
     [System.Flags]
+    internal enum LevelReward
+    {
+        Aura = 1, Cuffs = 2, CyanDust = 4, Trail = 8, Crystals = 16, Cape = 32,
+        Emblem = 64, Sigils = 128, GoldDust = 256, SmallWings = 512, FinalWings = 1024
+    }
+
+    [System.Flags]
     internal enum BackReward
     {
         Cape = 1 << (10 - CosmeticEquipmentState.FirstRewardLevel),
@@ -179,6 +186,18 @@ namespace CampusCommons.TeamProgression
                 return editorPreviewActive ? editorPreviewLevel : accountLevel;
             }
         }
+
+        internal int FinaleRewards
+        {
+            get
+            {
+                SyncAccount();
+                int unlocked = (1 << Mathf.Clamp(accountLevel - 4, 0, RewardCount)) - 1;
+                return currentUserId == null ? 0 : equippedMask & unlocked;
+            }
+        }
+
+        internal LevelReward VisibleRewards => (LevelReward)(IsEditorPreview ? editorPreviewMask : FinaleRewards);
 
         internal int SharedBackRewards
         {
