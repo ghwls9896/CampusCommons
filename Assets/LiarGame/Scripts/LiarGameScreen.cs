@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -18,7 +19,7 @@ namespace CampusCommons.LiarGame
         [Tooltip("Assign a TMP font asset containing Korean glyphs. Otherwise Korean text can appear as boxes.")]
         [SerializeField] private TMP_FontAsset koreanFont;
 
-        private enum Page { Upload, Concepts, Loading, Talk, Discussion, History, Vote, VotePending, Reveal, AwaitResult, Result }
+        private enum Page { Upload, Waiting, Concepts, Loading, Talk, Discussion, History, Vote, VotePending, Reveal, AwaitResult, Result }
 
         private Page page = Page.Upload;
         private LiarGameBackend backend;
@@ -51,7 +52,9 @@ namespace CampusCommons.LiarGame
         private double nextClickAt;
         private string error = "";
         private string firstPage = "", lastPage = "";
-        private bool selectingPdf, showRange;
+        private bool selectingPdf, showRange, openingRoom;
+        private readonly Quiz.QuizDocument pdf = new Quiz.QuizDocument();
+        private string hostCode = "";
         private string selectedFirstConcept = "";
         private string selectedSecondConcept = "";
         private bool pickingSecondConcept;
@@ -435,6 +438,7 @@ namespace CampusCommons.LiarGame
         internal void BindSeatExit(Action stand)
         {
             seatExit = stand;
+            OpenHostRoom();
             var button = ActionButton(setupPanel, "자리에서 일어나기", stand, ButtonWood, ignoreBusy: true);
             var rect = Rect(button.gameObject);
             SetBounds(rect, Vector2.zero, Vector2.right);
@@ -453,7 +457,7 @@ namespace CampusCommons.LiarGame
 
         private void Render()
         {
-            bool setup = page == Page.Upload || page == Page.Concepts || page == Page.Loading;
+            bool setup = page == Page.Upload || page == Page.Waiting || page == Page.Concepts || page == Page.Loading;
             bool showDetails = page == Page.History || page == Page.Vote || page == Page.Result;
             setupPanel.gameObject.SetActive(setup);
             detailPanel.gameObject.SetActive(showDetails);
@@ -499,7 +503,11 @@ namespace CampusCommons.LiarGame
             switch (page)
             {
                 case Page.Upload: RenderUpload(); break;
-                case Page.Concepts: RenderConcepts(); break;
+                case Page.Concepts: RenderRoomCode(hostCode); RenderConcepts(); break;
+                case Page.Waiting:
+                    Label(content, "친구 방 · " + backend.Code, 28, Title, FontStyles.Bold);
+                    Label(content, "방장이 게임을 시작하면 첫 발언이 표시됩니다.", 22, Muted, preferredHeight: 66);
+                    break;
                 case Page.History: RenderHistory(); break;
                 case Page.Vote: RenderVote(); break;
                 case Page.Result: RenderResult(); break;
@@ -510,29 +518,87 @@ namespace CampusCommons.LiarGame
 
         private void RenderUpload()
         {
-            ActionButton(content, "PDF로 게임 만들기", SelectAndUpload);
-            Label(content, "텍스트 PDF · 10 MB 이하. 제시어 관련 발췌문은 Modal로 전송됩니다.", 19, Muted, preferredHeight: 62);
-            ActionButton(content, showRange ? "전체 쪽 사용" : "쪽 범위 지정", () => {
-                showRange = !showRange;
-                Render();
-            }, Card);
-            if (showRange)
+            Label(content, "학습 PDF", 27, Title, FontStyles.Bold);
+            ActionButton(content, pdf.Path.Length == 0 ? "PDF 파일 선택" : "PDF 변경", SelectPdf);
+            if (pdf.Path.Length > 0)
             {
+                Label(content, pdf.Name + " · " + pdf.SizeLabel, 20, TextColor, preferredHeight: 54);
                 var range = ButtonRow(content);
-                Input(range, firstPage, "시작 쪽", v => firstPage = v);
-                Input(range, lastPage, "끝 쪽", v => lastPage = v);
+                ActionButton(range, "전체 페이지", () => { showRange = false; Render(); }, showRange ? Card : Selected);
+                ActionButton(range, "원하는 페이지", () => { showRange = true; Render(); }, showRange ? Selected : Card);
+                if (showRange)
+                {
+                    var fields = ButtonRow(content);
+                    Input(fields, firstPage, "시작 쪽", v => firstPage = v).contentType = TMP_InputField.ContentType.IntegerNumber;
+                    Input(fields, lastPage, "끝 쪽", v => lastPage = v).contentType = TMP_InputField.ContentType.IntegerNumber;
+                }
+                ActionButton(content, "단어 생성", GenerateWords).interactable = !busy && !openingRoom && hostCode.Length > 0;
             }
-            Label(content, "친구 방에 참가", 25, Title, FontStyles.Bold);
-            Input(content, invite, "방 코드", value => invite = value);
-            ActionButton(content, "참가", () => {
+            Label(content, "텍스트 PDF · 최대 10 MB. 발언 생성 시 관련 발췌문이 Modal로 전송됩니다.", 18, Muted, preferredHeight: 56);
+            RenderRoomCode(hostCode);
+            Input(content, invite, "친구의 방 코드", value => invite = value);
+            ActionButton(content, "친구 방에 참가", () => {
                 if (invite.Trim().Length != 10) { Fail("10자리 방 코드를 입력해 주세요."); return; }
-                RunRequest(() => backend.Join(invite, BeginRound, Fail));
-            }, ButtonWood);
+                RunRequest(() => backend.Join(invite, Joined, Fail));
+            }, ButtonWood).interactable = !busy && !openingRoom;
         }
 
-        private async void SelectAndUpload()
+        private void RenderRoomCode(string code)
+        {
+            if (string.IsNullOrEmpty(code))
+            {
+                if (openingRoom) Label(content, "내 방 코드 발급 중…", 20, Muted);
+                else ActionButton(content, "내 방 코드 받기", OpenHostRoom, Card);
+                return;
+            }
+            ActionButton(content, "내 방 코드  " + code + "  · 복사", () => GUIUtility.systemCopyBuffer = code, ButtonWood);
+        }
+
+        private void OpenHostRoom()
+        {
+            if (openingRoom) return;
+            openingRoom = true;
+            hostCode = "";
+            error = "";
+            Render();
+            backend.OpenRoom(room => {
+                openingRoom = false;
+                hostCode = room.code;
+                Render();
+            }, message => { openingRoom = false; Fail(message); });
+        }
+
+        private async void SelectPdf()
         {
             if (selectingPdf || busy) return;
+            selectingPdf = true;
+            try
+            {
+#if UNITY_EDITOR
+                string path = UnityEditor.EditorUtility.OpenFilePanel("라이어룸 학습 PDF 선택", "", "pdf");
+                await System.Threading.Tasks.Task.CompletedTask;
+#else
+                string path = await Quiz.QuizPdfPicker.OpenAsync("", destroyCancellationToken);
+#endif
+                if (this && page == Page.Upload && !busy && !string.IsNullOrEmpty(path)) SetPdf(path);
+            }
+            catch (Exception) { if (this) Fail("PDF 파일을 열지 못했습니다. 파일을 다시 선택해 주세요."); }
+            finally { selectingPdf = false; }
+        }
+
+        private void SetPdf(string path)
+        {
+            pdf.Select(path, new FileInfo(path).Length);
+            showRange = false;
+            firstPage = "1";
+            lastPage = "";
+            error = pdf.Warning;
+            Render();
+        }
+
+        private void GenerateWords()
+        {
+            if (!pdf.CanInspect) { Fail(pdf.Warning); return; }
             int first = 0, last = 0;
             if (showRange && (!int.TryParse(firstPage, out first) || !int.TryParse(lastPage, out last) ||
                 first < 1 || last < first || (long)last - first + 1 > Quiz.QuizDocument.MaxPages))
@@ -540,19 +606,22 @@ namespace CampusCommons.LiarGame
                 Fail("시작·끝 쪽을 확인해 주세요. 범위는 최대 1,000쪽입니다.");
                 return;
             }
-            selectingPdf = true;
-            try
-            {
-                string path = await Quiz.QuizPdfPicker.OpenAsync("", destroyCancellationToken);
-                if (this && page == Page.Upload && !busy && !string.IsNullOrEmpty(path))
-                    RunRequest(() => backend.UploadPdf(path, OnUploadSuccess, Fail, first, last));
-            }
-            catch (Exception) { if (this) Fail("파일 선택 창을 열지 못했습니다. 다시 시도해 주세요."); }
-            finally { selectingPdf = false; }
+            RunRequest(() => backend.UploadPdf(pdf.Path, OnUploadSuccess, Fail, first, last));
+        }
+
+        private void Joined(LiarGameBackend.StartResponse room)
+        {
+            if (!room.waiting) { BeginRound(room); return; }
+            busy = false;
+            error = "";
+            if (!room.guest) { page = Page.Upload; hostCode = room.code; }
+            else { page = Page.Waiting; nextPoll = Time.unscaledTime + 2; }
+            Render();
         }
 
         private void OnUploadSuccess(LiarGameBackend.UploadResponse response)
         {
+            hostCode = response.code ?? hostCode;
             concepts = response.concepts ?? Array.Empty<string>();
             selectedFirstConcept = concepts.Length > 0 ? concepts[0] : "";
             selectedSecondConcept = Array.Find(concepts,
@@ -685,6 +754,20 @@ namespace CampusCommons.LiarGame
                     AcceptVoteResult(latest);
                     Render();
                 }, _ => polling = false);
+                return;
+            }
+            if (page == Page.Waiting)
+            {
+                polling = true;
+                nextPoll = Time.unscaledTime + 3;
+                backend.Join(backend.Code, room => {
+                    polling = false;
+                    if (!room.waiting) BeginRound(room);
+                    else if (error.Length > 0) { error = ""; Render(); }
+                }, message => {
+                    polling = false;
+                    if (error != message) Fail(message);
+                });
                 return;
             }
             if (page == Page.History)
@@ -907,7 +990,8 @@ namespace CampusCommons.LiarGame
             progress = 0;
             chosenCandidate = -1;
             page = reusePdf ? Page.Concepts : Page.Upload;
-            Render();
+            if (reusePdf) Render();
+            else { pdf.Reset(); OpenHostRoom(); }
         }
     }
 

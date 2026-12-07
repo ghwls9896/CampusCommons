@@ -18,11 +18,14 @@
     "docs/tasks/cc-83.json",
     "docs/tasks/cc-83.md",
     "docs/tasks/cc-85.json",
-    "docs/tasks/cc-85.md"
+    "docs/tasks/cc-85.md",
+    "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/Multiplayer/LobbyAvatars.cs"
   ],
   "shared_files": [
     "Assets/LiarGame/Resources/LiarGame/MafiaSession.prefab",
-    "backend/app.py"
+    "backend/app.py",
+    "Assets/GrandLibrary/Scripts/Player.cs"
   ],
   "depends_on": [
     "https://github.com/ghwls9896/CampusCommons/pull/86",

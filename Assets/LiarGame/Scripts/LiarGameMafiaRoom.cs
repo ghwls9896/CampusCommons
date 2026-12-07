@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using CampusCommons.Account;
+using CampusCommons.Multiplayer;
 using CampusCommons.GrandLibrary;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -10,10 +11,14 @@ namespace CampusCommons.LiarGame
     internal sealed class LiarGameMafiaRoom : MonoBehaviour
     {
         private const string LobbyScene = "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity";
-        private static readonly Vector3 StagePosition = new Vector3(0, -250, 0);
         private static bool WorldReady => AccountGate.Instance && AccountGate.Instance.Ready;
 
         private Seat[] chairs;
+        private readonly LobbyAvatars.RemoteAvatar[] guests = new LobbyAvatars.RemoteAvatar[4];
+        private string[] seatNames = new string[4];
+        private Transform[] npcSeats;
+        private GameObject avatarPrefab;
+        private Camera roomCamera;
         private Seat occupied;
         private Player player;
         private LiarGameScreen sessionPrefab;
@@ -40,7 +45,17 @@ namespace CampusCommons.LiarGame
         private void Awake()
         {
             chairs = FindObjectsByType<Seat>().Where(seat => seat.gameObject.scene == gameObject.scene
-                && seat.name.StartsWith("Mafia Seat ", StringComparison.Ordinal)).ToArray();
+                && seat.name.StartsWith("Mafia Seat ", StringComparison.Ordinal))
+                .OrderBy(seat => seat.name, StringComparer.Ordinal).ToArray();
+            if (chairs.Length != 10 || chairs.Where((seat, i) => seat.name != $"Mafia Seat {i + 1:00}").Any())
+            {
+                Debug.LogError("[LiarGame] 01~10번 좌석을 찾을 수 없습니다.");
+                enabled = false;
+                return;
+            }
+            npcSeats = chairs.Take(6).Select(seat => seat.transform).ToArray();
+            foreach (var anchor in npcSeats) anchor.GetComponent<Seat>().enabled = false;
+            avatarPrefab = Resources.Load<GameObject>("TeamAvatar/LibraryAvatar");
             sessionPrefab = Resources.Load<LiarGameScreen>("LiarGame/MafiaSession");
             if (!sessionPrefab)
             {
@@ -61,21 +76,24 @@ namespace CampusCommons.LiarGame
                 if (!WorldReady || !player || !occupied || occupied.occupant != player
                     || player.currentSpace != Portal.Space.Mafia || Input.GetKeyDown(KeyCode.Escape))
                     CloseGame();
+                else
+                    foreach (var guest in guests) guest?.Animate(1f);
                 return;
             }
 
             if (!WorldReady) return;
-            foreach (var seat in chairs)
+            for (int i = 6; i < chairs.Length; i++)
             {
+                var seat = chairs[i];
                 var occupant = seat ? seat.occupant : null;
                 if (!occupant || !occupant.isActiveAndEnabled || occupant.IsExitConfirmOpen
                     || occupant.currentSpace != Portal.Space.Mafia) continue;
 
-                OpenGame(seat);
                 occupied = seat;
                 player = occupant;
                 previousCursorLock = Cursor.lockState;
                 previousCursorVisible = Cursor.visible;
+                OpenGame();
                 player.enabled = false;
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
@@ -83,31 +101,78 @@ namespace CampusCommons.LiarGame
             }
         }
 
-        private void OpenGame(Seat playerSeat)
+        private void OpenGame()
         {
-            // The seat anchor is a child of its chair, which belongs to the existing table set.
-            Transform tableSet = playerSeat.transform.parent?.parent;
-            Vector3 center = tableSet ? tableSet.position : StagePosition;
-            Vector3 viewer = Vector3.ProjectOnPlane(playerSeat.transform.position - center, Vector3.up).normalized;
-            Vector3 right = Vector3.Cross(Vector3.up, -viewer);
-            Transform[] seats = chairs.Where(seat => seat && seat != playerSeat && !seat.occupant)
-                .Select(seat => seat.transform)
-                .Where(anchor => anchor.parent && anchor.parent.parent == tableSet)
-                .OrderBy(anchor => Vector3.Dot(anchor.position - center, viewer))
-                .Take(6)
-                .OrderBy(anchor => Vector3.Dot(anchor.position - center, right))
-                .ToArray();
-            bool inRoom = tableSet && seats.Length == 6 && viewer.sqrMagnitude > .5f;
-            Quaternion facing = inRoom ? Quaternion.LookRotation(-viewer) : Quaternion.identity;
-
-            session = Instantiate(sessionPrefab, inRoom ? center : StagePosition, facing, sessionParent);
-            if (inRoom) session.GetComponent<LiarGame3DStage>().UseRoomSeats(seats);
+            var center = chairs[0].transform.parent.parent.position;
+            var acrossTable = (chairs[1].transform.position + chairs[4].transform.position) * .5f - center;
+            var facing = Quaternion.LookRotation(Vector3.ProjectOnPlane(acrossTable, Vector3.up));
+            session = Instantiate(sessionPrefab, center, facing, sessionParent);
+            session.GetComponent<LiarGame3DStage>().UseRoomSeats(npcSeats);
+            session.GetComponent<LiarGameBackend>().SeatsChanged += ApplySeating;
             sessionParent.gameObject.SetActive(true);
+            roomCamera = session.GetComponentInChildren<Camera>();
             session.BindSeatExit(CloseGame);
         }
 
+        private void ApplySeating(LiarGameBackend.SeatMap map)
+        {
+            if (!player || !session) return;
+            var own = chairs[map.own_seat - 1];
+            if (own != occupied && player.MoveToAssignedSeat(own)) occupied = own;
+            for (int i = 0; i < guests.Length; i++)
+            {
+                string name = map.names[i];
+                bool remote = i + 7 != map.own_seat && !string.IsNullOrEmpty(name);
+                if (guests[i] != null && (!remote || seatNames[i] != name))
+                {
+                    guests[i].Remove();
+                    guests[i] = null;
+                }
+                if (!remote || guests[i] != null) continue;
+                Transform seat = chairs[i + 6].transform;
+                Vector3 position = seat.position - Vector3.up * .72f;
+                var peer = new LobbyPeer { nickname = name, pose = new LobbyMove {
+                    x = position.x, y = position.y, z = position.z, yaw = seat.eulerAngles.y, motion = "idle"
+                }};
+                guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, true);
+            }
+            seatNames = map.names;
+        }
+
+        private void OnGUI()
+        {
+            if (!WorldReady || chairs == null || chairs.Length != 10) return;
+            if (!player) player = FindAnyObjectByType<Player>();
+            if (!player || player.currentSpace != Portal.Space.Mafia) return;
+            var cam = session ? roomCamera : Camera.main;
+            if (!cam) return;
+            for (int i = 0; i < 4; i++)
+            {
+                string name = seatNames[i];
+                if (session && string.IsNullOrEmpty(name)) continue;
+                Vector3 point = cam.WorldToScreenPoint(chairs[i + 6].transform.position + Vector3.up * (session ? 1.65f : .55f));
+                if (point.z <= cam.nearClipPlane) continue;
+                string caption = session ? (i == 0 ? "방장 · " : "") + name : "플레이어 좌석";
+                GUI.Box(new Rect(point.x - 65, Screen.height - point.y - 20, 130, 22), caption);
+            }
+        }
+
+        private void ClearGuests()
+        {
+            for (int i = 0; i < guests.Length; i++)
+            {
+                guests[i]?.Remove();
+                guests[i] = null;
+                seatNames[i] = "";
+            }
+        }
+
+        private void OnDestroy() => ClearGuests();
+
         private void CloseGame()
         {
+            session.GetComponent<LiarGameBackend>().LeaveSeat();
+            ClearGuests();
             sessionParent.gameObject.SetActive(false);
             session.gameObject.SetActive(false);
             Destroy(session.gameObject);

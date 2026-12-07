@@ -25,7 +25,7 @@ namespace CampusCommons.LiarGame
         public class UploadResponse
         {
             public string session_id;
-            public string filename;
+            public string filename, code;
             public int pages;
             public string[] concepts;
             public string excerpt;
@@ -36,7 +36,7 @@ namespace CampusCommons.LiarGame
         {
             public string[] names;
             public string code, session_id;
-            public bool guest;
+            public bool guest, waiting;
             public string round_id;
             public int progress;
             public NpcMessage[] lines;
@@ -101,10 +101,57 @@ namespace CampusCommons.LiarGame
             }), json => Accept(json, onSuccess, onError), onError));
         }
 
-        [Serializable] private class Invitation { public string code; }
+        public void OpenRoom(Action<StartResponse> success, Action<string> failure)
+        {
+            StartCoroutine(PostJson("/api/room", "{}", json => {
+                var room = JsonUtility.FromJson<StartResponse>(json);
+                if (string.IsNullOrEmpty(room?.session_id) || string.IsNullOrEmpty(room.code))
+                {
+                    failure("방 코드를 받지 못했습니다. 다시 시도해 주세요.");
+                    return;
+                }
+                SessionId = room.session_id;
+                Code = room.code;
+                Guest = false;
+                roundId = null;
+                success(room);
+            }, failure));
+        }
+
+        [Serializable] internal class SeatMap { public int own_seat; public string[] names; }
+        [Serializable] private class SeatVisit { public string session_id, visit; }
+        private readonly string visitId = Guid.NewGuid().ToString("N");
+        internal event Action<SeatMap> SeatsChanged;
+        private bool readingSeats;
+        private float nextSeatRead;
+
+        private void Update()
+        {
+            if (!HasSession || SeatsChanged == null || readingSeats || Time.unscaledTime < nextSeatRead) return;
+            readingSeats = true;
+            nextSeatRead = Time.unscaledTime + 2;
+            string sid = SessionId;
+            var body = JsonUtility.ToJson(new SeatVisit { session_id = sid });
+            StartCoroutine(PostJson("/api/seats", body, json => {
+                readingSeats = false;
+                var map = JsonUtility.FromJson<SeatMap>(json);
+                if (sid == SessionId && map?.names?.Length == 4 && map.own_seat >= 7 && map.own_seat <= 10)
+                    SeatsChanged?.Invoke(map);
+            }, _ => readingSeats = false, 10));
+        }
+
+        internal void LeaveSeat()
+        {
+            var gate = Account.AccountGate.Instance;
+            if (!Guest || !HasSession || !gate || !gate.Ready) return;
+            var json = JsonUtility.ToJson(new SeatVisit { session_id = SessionId, visit = visitId });
+            gate.StartCoroutine(PostJson("/api/leave-seat", json, _ => {}, _ => {}, 5, gate.destroyCancellationToken));
+        }
+
+        [Serializable] private class Invitation { public string code, visit; }
         public void Join(string code, Action<StartResponse> onSuccess, Action<string> onError)
         {
-            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim() }),
+            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim(), visit = visitId }),
                 json => Accept(json, onSuccess, onError), onError));
         }
 
@@ -126,6 +173,16 @@ namespace CampusCommons.LiarGame
         private void Accept(string json, Action<StartResponse> onSuccess, Action<string> onError)
         {
                 var response = JsonUtility.FromJson<StartResponse>(json);
+                if (response != null && response.waiting && !string.IsNullOrEmpty(response.session_id)
+                    && !string.IsNullOrEmpty(response.code))
+                {
+                    SessionId = response.session_id;
+                    Code = response.code;
+                    Guest = response.guest;
+                    roundId = null;
+                    onSuccess(response);
+                    return;
+                }
                 if (response == null || string.IsNullOrEmpty(response.round_id) || response.progress < 1 || response.progress > 7
                     || response.names?.Length != 6 || response.lines?.Length != 6 || response.total_turns != 6)
                 {
@@ -230,11 +287,16 @@ namespace CampusCommons.LiarGame
                 yield break;
             }
 
-            var form = new WWWForm();
-            form.AddBinaryData("pdf", bytes, Path.GetFileName(filePath), "application/pdf");
-            string range = first > 0 ? $"?start_page={first}&end_page={last}" : "";
-            using (var request = UnityWebRequest.Post(BaseUrl + "/api/upload" + range, form))
+            var query = new System.Collections.Generic.List<string>();
+            if (first > 0) query.Add($"start_page={first}&end_page={last}");
+            if (HasSession && !Guest && string.IsNullOrEmpty(roundId))
+                query.Add("session_id=" + UnityWebRequest.EscapeURL(SessionId));
+            string url = BaseUrl + "/api/upload" + (query.Count > 0 ? "?" + string.Join("&", query) : "");
+            using (var request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
             {
+                request.uploadHandler = new UploadHandlerRaw(bytes);
+                request.downloadHandler = new DownloadHandlerBuffer();
+                request.SetRequestHeader("Content-Type", "application/pdf");
                 request.timeout = timeoutSeconds;
                 var gate = Account.AccountGate.Instance;
                 if (!gate || !gate.Ready) { onError?.Invoke("먼저 로그인해 주세요."); yield break; }
@@ -256,12 +318,14 @@ namespace CampusCommons.LiarGame
                     yield break;
                 }
                 SessionId = response.session_id;
+                Code = response.code;
+                Guest = false;
                 roundId = null;
                 onSuccess?.Invoke(response);
             }
         }
 
-        private IEnumerator PostJson(string path, string json, Action<string> onSuccess, Action<string> onError, int requestTimeout = 0)
+        private IEnumerator PostJson(string path, string json, Action<string> onSuccess, Action<string> onError, int requestTimeout = 0, System.Threading.CancellationToken? lifetime = null)
         {
             byte[] body = Encoding.UTF8.GetBytes(json);
             using (var request = new UnityWebRequest(BaseUrl + path, UnityWebRequest.kHttpVerbPOST))
@@ -272,7 +336,7 @@ namespace CampusCommons.LiarGame
                 request.timeout = requestTimeout > 0 ? requestTimeout : timeoutSeconds;
                 var gate = Account.AccountGate.Instance;
                 if (!gate || !gate.Ready) { onError?.Invoke("먼저 로그인해 주세요."); yield break; }
-                var authorization = gate.Session.AuthorizeLiarAsync(request, destroyCancellationToken);
+                var authorization = gate.Session.AuthorizeLiarAsync(request, lifetime ?? destroyCancellationToken);
                 while (!authorization.IsCompleted) yield return null;
                 if (!authorization.IsCompletedSuccessfully) { onError?.Invoke("로그인을 확인해 주세요."); yield break; }
                 yield return request.SendWebRequest();
