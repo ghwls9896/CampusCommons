@@ -306,7 +306,13 @@ namespace CampusCommons.GrandLibrary
         public bool TryGetNameplateScreenPoint(out Vector2 point)
         {
             point = default;
-            if (!isActiveAndEnabled || firstPerson || !cameraView || !cameraView.isActiveAndEnabled ||
+            return isActiveAndEnabled && !firstPerson && TryGetNameplateScreenPoint(cameraView, out point);
+        }
+
+        internal bool TryGetNameplateScreenPoint(Camera camera, out Vector2 point)
+        {
+            point = default;
+            if (!camera || !camera.isActiveAndEnabled ||
                 !model || !model.gameObject.activeInHierarchy || !body) return false;
 
             if (!nameplateHead || !nameplateHead.gameObject.activeInHierarchy)
@@ -324,8 +330,8 @@ namespace CampusCommons.GrandLibrary
 
             Vector3 anchor = nameplateHead ? nameplateHead.position + Vector3.up * .29f :
                 model.position + Vector3.up * (body.height + .09f);
-            Vector3 projected = cameraView.WorldToScreenPoint(anchor);
-            if (projected.z <= cameraView.nearClipPlane || projected.x < 0 || projected.x > Screen.width ||
+            Vector3 projected = camera.WorldToScreenPoint(anchor);
+            if (projected.z <= camera.nearClipPlane || projected.x < 0 || projected.x > Screen.width ||
                 projected.y < 0 || projected.y > Screen.height) return false;
 
             point = new Vector2(projected.x, Screen.height - projected.y);

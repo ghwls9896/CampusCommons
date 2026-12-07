@@ -20,6 +20,7 @@ namespace CampusCommons.Account
   GUIStyle nameplateName, nameplateLevel, myButton;
   Player localPlayer;
   LibraryLobby libraryLobby;
+  LiarGame.LiarGameMafiaRoom liarRoom;
   LobbyPanel lobbyPanel;
   bool editingNickname;
 
@@ -200,12 +201,18 @@ namespace CampusCommons.Account
     GUI.contentColor = contentTint;
     return;
    }
-   if (profile != null && localPlayer && localPlayer.TryGetNameplateScreenPoint(out Vector2 point))
+   bool roomLabels = false;
+   if (localPlayer && localPlayer.currentSpace == Portal.Space.Mafia)
+   {
+    if (!liarRoom) liarRoom = FindAnyObjectByType<LiarGame.LiarGameMafiaRoom>();
+    roomLabels = liarRoom && liarRoom.DrawNameplates(DrawRemoteNameplate);
+   }
+   if (!roomLabels && profile != null && localPlayer && localPlayer.TryGetNameplateScreenPoint(out Vector2 point))
    {
     var study = LobbyStudyWebcam.Instance;
     DrawPlayerNameplate(point, profile.nickname, profile.level, study ? study.StatusFor(localPlayer) : null);
    }
-   if (libraryLobby) libraryLobby.DrawVisibleNameplates(DrawRemoteNameplate);
+   if (!roomLabels && libraryLobby) libraryLobby.DrawVisibleNameplates(DrawRemoteNameplate);
    GUI.color = tint;
    GUI.contentColor = contentTint;
   }
