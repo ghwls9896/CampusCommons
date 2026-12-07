@@ -27,6 +27,7 @@ class Game:
         self.credentials = [self.accounts.issue(n) for n in (1, 2, 3)]
         for token, level in zip(self.credentials, (2, 11, 15)):
             self.accounts.profiles[token]['level'] = level
+        self.first_started = threading.Event()
         self.generated = []
         self.graded = []
         self.fail_generate_once = False
@@ -47,6 +48,7 @@ class Game:
 
     async def generate(self, data, pages, key, model, client, target_level):
         self.generated.append((pages, target_level))
+        self.first_started.set()
         try:
             while not self.hold_generation.is_set():
                 await asyncio.sleep(.01)
@@ -114,7 +116,6 @@ class Game:
     def prepare(self):
         self.pair()
         assert self.upload(0, start_page=1, end_page=3).is_success
-        assert not self.generated
         assert self.upload(1).is_success
 
 
@@ -128,7 +129,8 @@ def test_two_seats_use_private_pdfs_common_level_and_server_scored_results(game)
         game.pair()
         assert game.upload(0, start_page=1, end_page=3).json()['phase'] == 'upload'
         assert game.state(1)['players'][0]['ready']
-        assert not game.generated
+        assert game.first_started.wait(2)
+        assert game.state(0)["question"] is None
         assert game.upload(1).is_success
         for user, pages in enumerate((3, 4)):
             state = game.wait('playing', user)
@@ -460,3 +462,19 @@ def test_escape_prepares_whole_set_during_duel(game, monkeypatch, difficulty, co
             assert submit().status_code == 502
         finally:
             game.hold_generation.set()
+
+
+def test_resending_first_pdf_does_not_repeat_generation_before_peer_uploads(game):
+    with game.open():
+        game.pair()
+        game.hold_generation.clear()
+        try:
+            assert game.upload(0, start_page=1, end_page=3).is_success
+            assert game.first_started.wait(2)
+            assert game.upload(0, start_page=1, end_page=3).is_success
+            assert game.state(0)['phase'] == 'upload'
+            assert game.upload(1).is_success
+        finally:
+            game.hold_generation.set()
+        game.wait('playing')
+        assert game.generated == [(3, 7), (4, 7)]
