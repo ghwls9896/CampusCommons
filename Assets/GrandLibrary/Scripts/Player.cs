@@ -212,7 +212,7 @@ namespace CampusCommons.GrandLibrary
             nearest=null; float distance=1.65f;
             foreach(var seat in seats)
             {
-                if (seat.occupant) continue;
+                if (!seat || !seat.isActiveAndEnabled || seat.occupant) continue;
                 float d=Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position);
                 if (d<distance) { nearest=seat; distance=d; }
             }
@@ -348,10 +348,21 @@ namespace CampusCommons.GrandLibrary
         }
         public bool TrySit(Seat seat)
         {
-            if (!seat || seat.occupant || sitting || Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position)>1.65f) return false;
+            if (!seat || !seat.isActiveAndEnabled || seat.occupant || sitting || Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position)>1.65f) return false;
             standPosition=transform.position; sitting=seat; seat.occupant=this;
             body.enabled=false; transform.position=seat.transform.position-Vector3.up*.72f;
             model.rotation=seat.transform.rotation;
+            return true;
+        }
+        internal bool MoveToAssignedSeat(Seat seat)
+        {
+            if (!sitting || !seat || !seat.isActiveAndEnabled || (seat.occupant && seat.occupant != this))
+                return false;
+            sitting.occupant = null;
+            sitting = seat;
+            seat.occupant = this;
+            transform.position = seat.transform.position - Vector3.up * .72f;
+            model.rotation = seat.transform.rotation;
             return true;
         }
         public void Stand()

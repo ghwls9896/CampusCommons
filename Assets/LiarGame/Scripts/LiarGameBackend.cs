@@ -117,10 +117,40 @@ namespace CampusCommons.LiarGame
             }, failure));
         }
 
-        [Serializable] private class Invitation { public string code; }
+        [Serializable] internal class SeatMap { public int own_seat; public string[] names; }
+        [Serializable] private class SeatVisit { public string session_id, visit; }
+        private readonly string visitId = Guid.NewGuid().ToString("N");
+        internal event Action<SeatMap> SeatsChanged;
+        private bool readingSeats;
+        private float nextSeatRead;
+
+        private void Update()
+        {
+            if (!HasSession || SeatsChanged == null || readingSeats || Time.unscaledTime < nextSeatRead) return;
+            readingSeats = true;
+            nextSeatRead = Time.unscaledTime + 2;
+            string sid = SessionId;
+            var body = JsonUtility.ToJson(new SeatVisit { session_id = sid });
+            StartCoroutine(PostJson("/api/seats", body, json => {
+                readingSeats = false;
+                var map = JsonUtility.FromJson<SeatMap>(json);
+                if (sid == SessionId && map?.names?.Length == 4 && map.own_seat >= 7 && map.own_seat <= 10)
+                    SeatsChanged?.Invoke(map);
+            }, _ => readingSeats = false, 10));
+        }
+
+        internal void LeaveSeat()
+        {
+            var gate = Account.AccountGate.Instance;
+            if (!Guest || !HasSession || !gate || !gate.Ready) return;
+            var json = JsonUtility.ToJson(new SeatVisit { session_id = SessionId, visit = visitId });
+            gate.StartCoroutine(PostJson("/api/leave-seat", json, _ => {}, _ => {}, 5, gate.destroyCancellationToken));
+        }
+
+        [Serializable] private class Invitation { public string code, visit; }
         public void Join(string code, Action<StartResponse> onSuccess, Action<string> onError)
         {
-            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim() }),
+            StartCoroutine(PostJson("/api/join", JsonUtility.ToJson(new Invitation { code = code.Trim(), visit = visitId }),
                 json => Accept(json, onSuccess, onError), onError));
         }
 
@@ -294,7 +324,7 @@ namespace CampusCommons.LiarGame
             }
         }
 
-        private IEnumerator PostJson(string path, string json, Action<string> onSuccess, Action<string> onError, int requestTimeout = 0)
+        private IEnumerator PostJson(string path, string json, Action<string> onSuccess, Action<string> onError, int requestTimeout = 0, System.Threading.CancellationToken? lifetime = null)
         {
             byte[] body = Encoding.UTF8.GetBytes(json);
             using (var request = new UnityWebRequest(BaseUrl + path, UnityWebRequest.kHttpVerbPOST))
@@ -305,7 +335,7 @@ namespace CampusCommons.LiarGame
                 request.timeout = requestTimeout > 0 ? requestTimeout : timeoutSeconds;
                 var gate = Account.AccountGate.Instance;
                 if (!gate || !gate.Ready) { onError?.Invoke("먼저 로그인해 주세요."); yield break; }
-                var authorization = gate.Session.AuthorizeLiarAsync(request, destroyCancellationToken);
+                var authorization = gate.Session.AuthorizeLiarAsync(request, lifetime ?? destroyCancellationToken);
                 while (!authorization.IsCompleted) yield return null;
                 if (!authorization.IsCompletedSuccessfully) { onError?.Invoke("로그인을 확인해 주세요."); yield break; }
                 yield return request.SendWebRequest();

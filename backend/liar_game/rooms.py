@@ -37,7 +37,13 @@ class Message(game.RoundRequest):
     text: str = Field(min_length=1, max_length=120)
 
 
+class SeatVisit(BaseModel):
+    session_id: str
+    visit: str = Field(default="", max_length=64)
+
+
 class Join(BaseModel):
+    visit: str = Field(default="", max_length=64)
     code: str = Field(min_length=10, max_length=10)
 
 
@@ -77,6 +83,7 @@ def router(transport, verify=None):
         token = request.headers.get('authorization', '')
         key = hashlib.sha256(token.encode()).digest()
         if key in cache and cache[key][0] > time.time():
+            request.state.nickname = cache[key][2]
             return cache[key][1]
         try:
             account = await read_account(token, transport)
@@ -84,7 +91,8 @@ def router(transport, verify=None):
             raise HTTPException(401, '로그인을 다시 확인해 주세요.')
         if len(cache) >= 64:
             cache.clear()
-        cache[key] = min(time.time()+30, account.expires_at), account.user_id
+        cache[key] = min(time.time()+30, account.expires_at), account.user_id, account.nickname
+        request.state.nickname = account.nickname
         return account.user_id
 
     api = APIRouter(prefix='/v1/liar/api')
@@ -103,21 +111,22 @@ def router(transport, verify=None):
             game.active_round(game.get_session(r.session_id), r.round_id)
         return room
 
-    def new_room(uid):
+    def new_room(uid, nickname):
         if len(rooms) >= 16:
             raise HTTPException(429, '방이 모두 사용 중입니다. 잠시 후 다시 시도하세요.')
         sid = secrets.token_urlsafe(18)
         code = secrets.token_hex(5).upper()
         while any(room['code'] == code for room in rooms.values()):
             code = secrets.token_hex(5).upper()
-        rooms[sid] = dict(host=uid, members={uid}, players=[uid], code=code, votes={}, seen={})
+        rooms[sid] = dict(host=uid, members={uid}, players=[uid, None, None, None], names={uid: nickname}, visits={},
+                          code=code, votes={}, seen={})
         asyncio.get_running_loop().call_later(3600, expire, sid)
         return sid
 
     @api.post('/room')
-    async def open_room(uid=Depends(player)):
+    async def open_room(request: Request, uid=Depends(player)):
         sid = next((sid for sid, room in rooms.items() if room['host'] == uid and 'data' not in room), None)
-        sid = sid or new_room(uid)
+        sid = sid or new_room(uid, getattr(request.state, 'nickname', '방장'))
         return dict(session_id=sid, code=rooms[sid]['code'])
 
     def host_room(sid, uid):
@@ -156,17 +165,40 @@ def router(transport, verify=None):
                         raise HTTPException(400, 'PDF 파일이 필요합니다.')
                     doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
             parsed = game.SESSIONS.pop(doc['session_id'])
-            sid = session_id if session_id is not None else new_room(uid)
+            sid = session_id if session_id is not None else new_room(uid, getattr(request.state, 'nickname', '방장'))
             room = host_room(sid, uid)
             game.SESSIONS[sid] = parsed
             return dict(doc, session_id=sid, code=room['code'])
 
+    def release_guest(room, uid):
+        room['members'].remove(uid)
+        room['players'][room['players'].index(uid)] = None
+        room['names'].pop(uid, None)
+        room['visits'].pop(uid, None)
+        room['seen'].pop(uid, None)
+
     def prune_waiting(room):
         for member, seen in list(room['seen'].items()):
             if time.monotonic() - seen > 60:
-                room['members'].discard(member)
-                room['players'].remove(member)
-                del room['seen'][member]
+                release_guest(room, member)
+
+    @api.post('/seats')
+    async def seats(r: SeatVisit, uid=Depends(player)):
+        room = access(r, uid)
+        if 'data' not in room:
+            if uid != room['host']:
+                room['seen'][uid] = time.monotonic()
+            prune_waiting(room)
+        return dict(own_seat=7 + room['players'].index(uid),
+                    names=[room['names'].get(member, '') for member in room['players']])
+
+    @api.post('/leave-seat')
+    async def leave_seat(r: SeatVisit, uid=Depends(player)):
+        room = rooms.get(r.session_id)
+        if (room and uid in room['members'] and uid != room['host'] and r.visit
+                and room['visits'].get(uid) == r.visit and not room['votes']):
+            release_guest(room, uid)
+        return {}
 
     @api.post('/start')
     async def start(r: game.StartRequest, uid=Depends(player)):
@@ -191,23 +223,30 @@ def router(transport, verify=None):
                 room['starting'] = False
             access(r, uid, True)
             if 'data' in room:
-                room.update(players=[uid], members={uid}, seen={})
+                for member in list(room['members'] - {uid}):
+                    release_guest(room, member)
             else:
                 prune_waiting(room)
             room.update(chat=[], sent={}, data=data, votes={}, ready=asyncio.Event())
             return dict(data, code=room['code'])
 
     @api.post('/join')
-    async def join(r: Join, uid=Depends(player)):
+    async def join(r: Join, request: Request, uid=Depends(player)):
         for sid, room in rooms.items():
             if room['code'] != r.code.upper():
                 continue
             if 'data' not in room:
                 prune_waiting(room)
-            if uid not in room['members'] and (len(room['members']) >= 6 or room['votes']):
-                raise HTTPException(409, '방이 가득 찼거나 투표가 시작됐습니다.')
             if uid not in room['members']:
-                room['players'].append(uid)
+                if room['votes']:
+                    raise HTTPException(409, '투표가 시작되어 참가할 수 없습니다.')
+                if None not in room['players']:
+                    raise HTTPException(409, '방장 포함 네 자리가 모두 찼습니다.')
+                slot = room['players'].index(None)
+                room['players'][slot] = uid
+                room['names'][uid] = getattr(request.state, 'nickname', f'참가자 {slot}')
+            if r.visit:
+                room['visits'][uid] = r.visit
             room['members'].add(uid)
             if 'data' not in room:
                 if uid != room['host']:

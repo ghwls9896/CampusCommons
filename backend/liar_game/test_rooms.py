@@ -63,6 +63,52 @@ def test_two_players():
     asyncio.run(run())
 
 
+def test_four_stable_seats_per_invitation():
+    async def run():
+        app = FastAPI()
+        async def account(request):
+            uid = request.headers['test-player']
+            request.state.nickname = uid
+            return uid
+        app.include_router(router(None, account))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test/v1/liar/api/') as client:
+            async def post(path, uid, **body):
+                return await client.post(path, headers={'test-player':uid}, json=body)
+            room = (await post('room', 'H')).json()
+            sid, code = room['session_id'], room['code']
+            for who in 'AB':
+                assert (await post('join', who, code=code, visit=who)).is_success
+            results = await asyncio.gather(*(post('join', uid, code=code, visit=uid) for uid in 'CD'))
+            assert sorted(r.status_code for r in results) == [200, 409]
+            last, outside = ('C', 'D') if results[0].is_success else ('D', 'C')
+            async def seats(uid):
+                return (await post('seats', uid, session_id=sid)).json()
+            for index, uid in enumerate(['H','A','B',last]):
+                assert await seats(uid) == dict(own_seat=index+7, names=['H','A','B',last])
+            assert (await post('seats', outside, session_id=sid)).status_code == 403
+            # Rejoining the same room updates the visit and preserves the seat.
+            assert (await post('join','A',code=code,visit='new')).is_success
+            await post('leave-seat','A',session_id=sid,visit='A')
+            assert (await seats('A'))['own_seat'] == 8
+            await post('leave-seat','A',session_id=sid,visit='new')
+            assert (await seats('B'))['names'] == ['H','','B',last]
+            assert (await post('join',outside,code=code)).is_success
+            assert (await seats(outside))['own_seat'] == 8
+            assert (await seats(last))['own_seat'] == 10
+            pdf = await client.post('upload', params={'session_id':sid}, files={'pdf':('study.pdf', study_pdf())},
+                                    headers={'test-player':'H'})
+            assert pdf.is_success
+            with patch('liar_game.rooms.enabled',return_value=True), patch.dict('os.environ', LIAR_LLM_MODEL='test', LIAR_LLM_API_URL='mock'), patch.object(game,'prepare_dialogue',return_value=generated_round()):
+                started = await post('start', 'H', session_id=sid, first_concept='Stack', second_concept='Queue')
+                assert started.is_success
+            assert (await post('join','fifth',code=code)).status_code == 409
+            for number, uid in enumerate(['H',outside,'B',last],7):
+                assert await seats(uid) == dict(own_seat=number,names=['H',outside,'B',last])
+            separate = (await post('room', 'other')).json()
+            assert (await post('seats','other', session_id=separate['session_id'])).json()['names'] == ['other','','','']
+    asyncio.run(run())
+
+
 def test_upload_without_room_keeps_multipart_compatible():
     async def run():
         app = FastAPI()

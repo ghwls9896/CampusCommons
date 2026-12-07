@@ -149,7 +149,7 @@ namespace CampusCommons.Multiplayer
             lastSampleTime = -1;
         }
 
-        sealed class RemoteAvatar
+        internal sealed class RemoteAvatar
         {
             readonly Transform root;
             readonly LibraryAvatarMotion animation;
