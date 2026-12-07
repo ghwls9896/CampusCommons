@@ -20,6 +20,7 @@ namespace CampusCommons.LiarGame
         private GameObject avatarPrefab;
         private Camera roomCamera;
         private Seat occupied;
+        private int hostSeat;
         private Player player;
         private LiarGameScreen sessionPrefab;
         private LiarGameScreen session;
@@ -108,7 +109,9 @@ namespace CampusCommons.LiarGame
             var facing = Quaternion.LookRotation(Vector3.ProjectOnPlane(acrossTable, Vector3.up));
             session = Instantiate(sessionPrefab, center, facing, sessionParent);
             session.GetComponent<LiarGame3DStage>().UseRoomSeats(npcSeats);
-            session.GetComponent<LiarGameBackend>().SeatsChanged += ApplySeating;
+            var backend = session.GetComponent<LiarGameBackend>();
+            backend.PhysicalSeat = Array.IndexOf(chairs, occupied) + 1;
+            backend.SeatsChanged += ApplySeating;
             sessionParent.gameObject.SetActive(true);
             roomCamera = session.GetComponentInChildren<Camera>();
             session.BindSeatExit(CloseGame);
@@ -136,6 +139,7 @@ namespace CampusCommons.LiarGame
                 }};
                 guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, true);
             }
+            hostSeat = map.host_seat;
             seatNames = map.names;
         }
 
@@ -152,7 +156,7 @@ namespace CampusCommons.LiarGame
                 if (session && string.IsNullOrEmpty(name)) continue;
                 Vector3 point = cam.WorldToScreenPoint(chairs[i + 6].transform.position + Vector3.up * (session ? 1.65f : .55f));
                 if (point.z <= cam.nearClipPlane) continue;
-                string caption = session ? (i == 0 ? "방장 · " : "") + name : "플레이어 좌석";
+                string caption = session ? (i + 7 == hostSeat ? "방장 · " : "") + name : $"플레이어 좌석 {i + 7}";
                 GUI.Box(new Rect(point.x - 65, Screen.height - point.y - 20, 130, 22), caption);
             }
         }
