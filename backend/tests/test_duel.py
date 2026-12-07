@@ -478,3 +478,34 @@ def test_resending_first_pdf_does_not_repeat_generation_before_peer_uploads(game
             game.hold_generation.set()
         game.wait('playing')
         assert game.generated == [(3, 7), (4, 7)]
+
+
+def test_finale_equipment_is_bound_to_seat_and_survives_other_player_leaving(game):
+    import base64
+    with game.open():
+        game.pair()
+        invalid = game.client.post('/v1/duel/pdf', params={'round_id': game.round_id}, content=game.material,
+                                   headers={**game.tickets[0], 'Content-Type': 'application/pdf', 'X-Quiz-Look': 'invalid'})
+        assert invalid.status_code == 422 and game.state(0)['players'][0]['look'] is None
+        for slot in (0, 1):
+            outfit = dict(type='appearance', body=slot, skin=0, hair=slot, hair_color=0,
+                          items=['Shirt', '', '', '', ''], colors=[slot, 0, 0, 0, 0])
+            look = dict(version=1, outfit=outfit, rewards=2047, shop_effects=1 << slot)
+            headers = {**game.tickets[slot], 'Content-Type': 'application/pdf',
+                       'X-Quiz-Look': base64.b64encode(json.dumps(look).encode()).decode()}
+            response = game.client.post('/v1/duel/pdf', headers=headers, content=game.material,
+                                        params={'round_id':game.round_id})
+            assert response.is_success, response.text
+        game.wait('playing')
+        for level in (1,2,3):
+            for slot in (0,1):
+                assert game.move(slot, level, choice=0 if level == 1 else -1,
+                                 text='' if level == 1 else '정답').is_success
+        outcome = game.wait('results')
+        assert outcome['results_elapsed_ms'] >= 0
+        players = outcome['players']
+        assert [(p['slot'],p['look']['outfit']['body'],p['look']['shop_effects']) for p in players] == [(0,0,1),(1,1,2)]
+        assert [p['look']['rewards'] for p in players] == [0,127]
+        assert game.state(1)['players'] == players
+        assert game.leave(0).is_success
+        assert game.state(1)['players'] == players

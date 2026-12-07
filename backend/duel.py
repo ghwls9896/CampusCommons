@@ -1,5 +1,7 @@
 """One two-seat quiz table per Uvicorn worker. Documents and tickets only live in RAM."""
 import asyncio
+import base64
+import binascii
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -13,13 +15,35 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hosted_quiz import OregonQuiz
-from lobby import Account, LobbyClose, read_account
+from lobby import Appearance, Account, LobbyClose, read_account
 from progression import RoundReward
 from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
+
+
+class FinaleLook(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    version: int = Field(ge=1, le=1)
+    outfit: Appearance
+    rewards: int = Field(ge=0, le=2047)
+    shop_effects: int = Field(ge=0, le=15)
+
+
+def finale_look(request, level):
+    encoded = request.headers.get('x-quiz-look')
+    if encoded is None:
+        return None
+    try:
+        if len(encoded) > 3072:
+            raise ValueError('oversized look')
+        look = FinaleLook.model_validate_json(base64.b64decode(encoded, validate=True))
+    except (ValueError, binascii.Error) as exc:
+        raise QuizError('invalid_look', '캐릭터 외형을 확인할 수 없습니다.', 422) from exc
+    look.rewards &= (1 << max(0, min(11, level - 4))) - 1
+    return look.model_dump()
 
 
 class Answer(BaseModel):
@@ -90,6 +114,9 @@ class Round:
         self.message = ''
         self.failed_at = ''
         self.results = []
+        self.looks = {}
+        self.final_players = []
+        self.results_started = None
         self.rewards = []
         self.target_level = 0
         self.job = None
@@ -195,15 +222,19 @@ class Duel:
             if all(len(sheet.answers) == 3 for sheet in rd.sheets):
                 self.start_job('grading')
 
+    def players(self, rd):
+        return [
+            {'slot': s.slot, 'nickname': s.account.nickname, 'level': s.account.level,
+             'look': rd.looks.get(s.slot),
+             'ready': rd.sheets[s.slot].ready, 'finished': len(rd.sheets[s.slot].answers) == 3}
+            for s in sorted(self.seats.values(), key=lambda x: x.slot)
+        ]
+
     def state(self, seat):
         self.update()
         rd = self.round
         me = rd.sheets[seat.slot]
-        players = [
-            {'slot': s.slot, 'nickname': s.account.nickname, 'level': s.account.level,
-             'ready': rd.sheets[s.slot].ready, 'finished': len(rd.sheets[s.slot].answers) == 3}
-            for s in sorted(self.seats.values(), key=lambda x: x.slot)
-        ]
+        players = rd.final_players or self.players(rd)
         phase, question, remain = rd.phase, None, 0
         if phase == 'playing':
             index = len(me.answers)
@@ -227,7 +258,8 @@ class Duel:
                 difficulty_mode = 'pending'
             elif any(sheet.applied_level is None for sheet in rd.sheets):
                 difficulty_mode = 'standard'
-        return {'difficulty_mode': difficulty_mode, 'phase': phase, 'round_id': rd.id, 'self_slot': seat.slot, 'players': players, 'review': review,
+        elapsed = 0 if rd.results_started is None else round((time.monotonic() - rd.results_started) * 1000)
+        return {'results_elapsed_ms': elapsed, 'difficulty_mode': difficulty_mode, 'phase': phase, 'round_id': rd.id, 'self_slot': seat.slot, 'players': players, 'review': review,
                 'question': question, 'remaining_ms': remain, 'results': [dict(row, **reward.fields()) for row, reward in zip(rd.results, rd.rewards)] if phase == 'results' else [],
                 'message': rd.message, 'target_level': rd.target_level,
                 'can_upload': rd.phase == 'upload' or (rd.phase == 'error' and rd.failed_at == 'generating')}
@@ -318,6 +350,8 @@ class Duel:
                     except (sqlite3.Error, OSError) as exc:
                         raise QuizError('settlement_unavailable', '대결 결과를 저장하지 못했습니다. 다시 시도해 주세요.', 503) from exc
                     rd.rewards.append(reward)
+                rd.final_players = self.players(rd)
+                rd.results_started = time.monotonic()
                 rd.phase = 'results'
         except asyncio.CancelledError:
             raise
@@ -440,6 +474,7 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
     async def upload(request: Request, round_id: str, start_page: str | None = None, end_page: str | None = None):
         seat = table.identify(request)
         sheet = table.accept_upload(seat, round_id)
+        look = finale_look(request, seat.account.level)
         if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/pdf':
             raise QuizError('unsupported_file', 'PDF 파일을 선택해 주세요.', 415)
         if table.pending_uploads >= 2:
@@ -473,6 +508,7 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
         finally:
             table.pending_uploads -= 1
             sheet.uploading = False
+        table.round.looks[seat.slot] = look
         if all(s.ready and not s.uploading for s in table.round.sheets):
             table.start_job('generating')
         return JSONResponse(table.state(seat), headers=no_store)
