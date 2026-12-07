@@ -8,9 +8,10 @@ import time
 import sys
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -102,24 +103,70 @@ def router(transport, verify=None):
             game.active_round(game.get_session(r.session_id), r.round_id)
         return room
 
+    def new_room(uid):
+        if len(rooms) >= 16:
+            raise HTTPException(429, '방이 모두 사용 중입니다. 잠시 후 다시 시도하세요.')
+        sid = secrets.token_urlsafe(18)
+        code = secrets.token_hex(5).upper()
+        while any(room['code'] == code for room in rooms.values()):
+            code = secrets.token_hex(5).upper()
+        rooms[sid] = dict(host=uid, members={uid}, players=[uid], code=code, votes={}, seen={})
+        asyncio.get_running_loop().call_later(3600, expire, sid)
+        return sid
+
+    @api.post('/room')
+    async def open_room(uid=Depends(player)):
+        sid = next((sid for sid, room in rooms.items() if room['host'] == uid and 'data' not in room), None)
+        sid = sid or new_room(uid)
+        return dict(session_id=sid, code=rooms[sid]['code'])
+
+    def host_room(sid, uid):
+        room = rooms.get(sid)
+        if not room:
+            raise HTTPException(410, '방이 만료되었습니다. 자리에 다시 앉아 주세요.')
+        if room['host'] != uid:
+            raise HTTPException(403, '방장만 자료를 올릴 수 있습니다.')
+        if 'data' in room or room.get('starting'):
+            raise HTTPException(409, '이미 시작한 방입니다. 새 방에서 PDF를 선택하세요.')
+        return room
+
     @api.post('/upload')
-    async def upload(request: Request, start_page: int | None = None, end_page: int | None = None, uid=Depends(player)):
+    async def upload(request: Request, start_page: int | None = None, end_page: int | None = None,
+                     session_id: str | None = None, uid=Depends(player)):
         if (start_page is None) != (end_page is None):
             raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
+        if session_id is not None:
+            host_room(session_id, uid)
         size = request.headers.get('content-length', '')
         if not size.isdecimal() or int(size) > game.MAX_UPLOAD + 65536:
             raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
-        if uploads.locked() or len(rooms) >= 16:
+        if uploads.locked():
             raise HTTPException(429, '자료 처리 중입니다. 잠시 후 다시 시도하세요.')
         async with uploads:
-            async with request.form(max_files=1, max_fields=0) as form:
-                if not getattr(form.get('pdf'), 'filename', None):
-                    raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
-            sid = doc['session_id']
-            rooms[sid] = dict(host=uid, members={uid}, code=None, votes={})
-            asyncio.get_running_loop().call_later(3600, expire, sid)
-            return doc
+            if request.headers.get('content-type', '').split(';')[0].strip() == 'application/pdf':
+                with tempfile.TemporaryFile() as file:
+                    async for chunk in request.stream():
+                        if file.tell() + len(chunk) > game.MAX_UPLOAD:
+                            raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
+                        file.write(chunk)
+                    doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page)
+            else:
+                async with request.form(max_files=1, max_fields=0) as form:
+                    if not getattr(form.get('pdf'), 'filename', None):
+                        raise HTTPException(400, 'PDF 파일이 필요합니다.')
+                    doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page)
+            parsed = game.SESSIONS.pop(doc['session_id'])
+            sid = session_id if session_id is not None else new_room(uid)
+            room = host_room(sid, uid)
+            game.SESSIONS[sid] = parsed
+            return dict(doc, session_id=sid, code=room['code'])
+
+    def prune_waiting(room):
+        for member, seen in list(room['seen'].items()):
+            if time.monotonic() - seen > 60:
+                room['members'].discard(member)
+                room['players'].remove(member)
+                del room['seen'][member]
 
     @api.post('/start')
     async def start(r: game.StartRequest, uid=Depends(player)):
@@ -128,30 +175,45 @@ def router(transport, verify=None):
             raise HTTPException(503, '무료 AI 이용 설정을 확인할 때까지 새 게임 생성이 중단됩니다.')
         if generation.locked():
             raise HTTPException(429, '다른 방의 대사를 준비 중입니다. 잠시 후 다시 시도하세요.')
-        if len(room['members']) > 1 and not room['ready'].is_set():
+        if r.session_id not in game.SESSIONS:
+            raise HTTPException(409, 'PDF를 선택하고 단어를 먼저 생성해 주세요.')
+        if 'data' in room and len(room['members']) > 1 and not room['ready'].is_set():
             raise HTTPException(409, '현재 방의 투표를 먼저 마쳐 주세요.')
         attempts[:] = [(t,u) for t,u in attempts if time.monotonic()-t < 86400]
         if len(attempts) >= 24 or sum(u==uid for _,u in attempts) >= 8:
             raise HTTPException(429, '오늘의 AI 생성 한도에 도달했습니다.')
         async with generation:
             attempts.append((time.monotonic(), uid))
-            data = await run_in_threadpool(game.start, r)
+            room['starting'] = True
+            try:
+                data = await run_in_threadpool(game.start, r)
+            finally:
+                room['starting'] = False
             access(r, uid, True)
-            code = secrets.token_hex(5).upper()
-            room.update(chat=[], players=[uid], sent={}, members={uid}, code=code, data=data, votes={}, ready=asyncio.Event())
-            return dict(data, code=code)
+            if 'data' in room:
+                room.update(players=[uid], members={uid}, seen={})
+            else:
+                prune_waiting(room)
+            room.update(chat=[], sent={}, data=data, votes={}, ready=asyncio.Event())
+            return dict(data, code=room['code'])
 
     @api.post('/join')
     async def join(r: Join, uid=Depends(player)):
         for sid, room in rooms.items():
             if room['code'] != r.code.upper():
                 continue
-            g = game.active_round(game.get_session(sid), room['data']['round_id'])
+            if 'data' not in room:
+                prune_waiting(room)
             if uid not in room['members'] and (len(room['members']) >= 6 or room['votes']):
                 raise HTTPException(409, '방이 가득 찼거나 투표가 시작됐습니다.')
             if uid not in room['members']:
                 room['players'].append(uid)
             room['members'].add(uid)
+            if 'data' not in room:
+                if uid != room['host']:
+                    room['seen'][uid] = time.monotonic()
+                return dict(waiting=True, code=room['code'], session_id=sid, guest=uid != room['host'])
+            g = game.active_round(game.get_session(sid), room['data']['round_id'])
             return dict(room['data'], session_id=sid, progress=g.progress,
                         code=room['code'], guest=uid != room['host'])
         raise HTTPException(404, '방 코드를 확인해 주세요.')
