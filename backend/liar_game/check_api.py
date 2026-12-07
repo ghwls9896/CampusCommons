@@ -223,8 +223,8 @@ class UnityApiChecks(unittest.TestCase):
             self.assertEqual(uploaded.json()["concepts"], [])
             ask.assert_not_called()
         body = {"session_id": uploaded.json()["session_id"]}
-        selection = {"a": {"term": "Stack", "passage": 1},
-                     "b": {"term": "Queue", "passage": 1}}
+        selection = {"a": {"term": "Stack", "passage": "S1"},
+                     "b": {"term": "Queue", "passage": "S1"}}
         invented = {**selection, "a": {**selection["a"], "term": "Binary tree"}}
         with patch.object(service, "llm_json", return_value=invented) as ask, patch.object(service, "prepare_dialogue") as dialogue:
             self.assertEqual(self.client.post("/api/start", json=body).status_code, 422)
@@ -248,6 +248,18 @@ class UnityApiChecks(unittest.TestCase):
             self.assertTrue(all(31 <= n <= 80 for n in sample))
             self.assertLessEqual(sum(len(v.encode()) for v in sample.values()), 6000)
         self.assertNotEqual(list(first), list(retry))
+
+    def test_misnumbered_model_citation_uses_only_a_matching_passage(self):
+        pages = ["A Stack removes the newest item first.", "A Queue removes the oldest item first."]
+        def swapped(*args, **kwargs):
+            return {"a": {"term": "Stack", "passage": "S2"}, "b": {"term": "Queue", "passage": "S1"}}
+        topics = service.model_topics.choose(None, pages, 7, swapped, False, 5)
+        self.assertEqual(topics, [("Stack", "(PDF 7쪽) " + pages[0]), ("Queue", "(PDF 8쪽) " + pages[1])])
+
+    def test_long_deck_includes_explanations_next_to_title_only_slides(self):
+        page_pair = ["Sorting diagram", "An example and explanation of how the sorting algorithm works. " * 12]
+        sample = service.model_topics.page_excerpts(page_pair * 8, 1)
+        self.assertEqual(set(sample), set(range(2, 17, 2)))
 
     def test_requires_two_distinct_pdf_concepts(self):
         token = self.upload()

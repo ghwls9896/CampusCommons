@@ -753,6 +753,22 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         tasks["common_explanation"] = "A의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["liar_explanation"] = "B의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["difference"] = "양쪽 풀이 예의 중간 수열 값이나 위치를 실제 숫자로 대조해. 알고리즘 일반론은 추측하지 마."
+    table_clues = {}
+    if config[2] == "gemma-4-E4B-it":
+        for index, key in enumerate(clue_keys):
+            source = source_b if index == liar else source_a
+            if "풀이표에서 직접 읽은 값:" not in source:
+                continue
+            rows = re.findall(r"(\d+)번째 수열의 첫 값은 ([-+]?\d+), 둘째 값은 ([-+]?\d+), 끝 값은 ([-+]?\d+)이다", source)
+            if len(rows) < 2:
+                continue
+            # The first row is often identical for both algorithms. Give each NPC
+            # one position in a subsequent row so its clue can distinguish the two traces.
+            row = rows[1 + index % (len(rows) - 1)]
+            position = index % 3
+            label = ("첫", "둘째", "끝")[position]
+            table_clues[key] = f"{row[0]}번째 수열의 {label} 값은 {row[position + 1]}이다."
+            tasks[key] += f" 확인할 표의 사실은 ‘{table_clues[key]}’야."
     sources = (f"{concept}\n{source_a}", f"{liar_concept}\n{source_b}")
     draft_sources = tuple(answer_pattern.sub("이 개념", source) for source in (source_a, source_b))
     confirmed = {}
@@ -796,7 +812,10 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             reference = draft_sources[int(index == liar)]
             angle = ("한 줄 요약", "행동과 결과", "작동 순서", "자료 속 활용 사례",
                      "성립 조건", "일상적인 풀이")[index]
-            if "풀이표에서 직접 읽은 값:" in reference:
+            if key in table_clues:
+                reference = table_clues[key]
+                angle = "제시된 한 가지 위치와 값만 그대로 말하기"
+            elif "풀이표에서 직접 읽은 값:" in reference:
                 angle = "풀이표 한 줄에서 첫째·둘째·끝 중 한 위치의 숫자를 그대로 들어 예시를 설명하는 것"
             prompt = (
                 f"[자료]\n{reference}\n[말투] {PERSONAS[index]}\n"
@@ -961,6 +980,19 @@ def manual_topics(uploaded, r):
             (second, pdf_reference_text(uploaded.pages, second, first, second_evidence, uploaded.first_page))]
 
 
+def cited_table(page, term, other):
+    # Only look up the model-selected term's own numbered exercise after selection.
+    headings = list(NUMBERED_EXERCISE.finditer(page))
+    for index, heading in enumerate(headings):
+        if not model_topics.mentions(term, heading[1]) or model_topics.mentions(other, heading[1]):
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(page)
+        facts = table_observations(page[heading.end():end])
+        if facts:
+            return facts
+    return ""
+
+
 def gemma_topics(uploaded, config):
     deadline = perf_counter() + 110
     for retry in (False, True):
@@ -968,7 +1000,7 @@ def gemma_topics(uploaded, config):
         if remaining < 1:
             break
         try:
-            topics = model_topics.choose(config, uploaded.pages, uploaded.first_page, llm_json, retry, remaining)
+            topics = model_topics.choose(config, uploaded.pages, uploaded.first_page, llm_json, retry, remaining, cited_table)
         except ModelResponseError as exc:
             if exc.reason not in ("response_length", "json_format"):
                 raise HTTPException(502, "Gemma 연결 설정을 확인해 주세요.") from exc
