@@ -288,6 +288,9 @@ namespace CampusCommons.Webcam
                         reply.ack_sequence != expected)
                         throw new InvalidDataException("Invalid study acknowledgement");
 
+                    // Studying intervals can credit XP and coins in the same committed transaction.
+                    if (batch.Any(segment => segment.state == "studying"))
+                        _ = account.RefreshRewardProfileAsync(user);
                     store.Acknowledge(record, expected, reply.day_ms, reply.today_ms);
                     record.sync_error = null;
                     record.end_acked = end > 0;

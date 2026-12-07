@@ -31,7 +31,7 @@ namespace CampusCommons.Multiplayer
     internal sealed class LobbyPeer
     {
         public string id, nickname;
-        public int slot, level, back_rewards;
+        public int slot, level, back_rewards, shop_fx_mask;
         public LobbyMove pose;
         public LobbyAppearance appearance;
     }
@@ -56,7 +56,9 @@ namespace CampusCommons.Multiplayer
         int nextSequence;
         LobbyMove last;
         LobbyAppearance lastAppearance;
-        AccountProfile lastProfile;
+        long lastEquipmentVersion = -1;
+        int lastLevel;
+        string lastNickname;
         bool supportsProfileChanges;
         public bool SupportsAppearance { get; private set; }
 
@@ -79,11 +81,13 @@ namespace CampusCommons.Multiplayer
                 style = JsonUtility.ToJson(appearance);
                 lastAppearance = appearance;
             }
-            if (supportsProfileChanges && (lastProfile?.equipment_version != profile.equipment_version ||
-                lastProfile?.level != profile.level || lastProfile?.nickname != profile.nickname))
+            if (supportsProfileChanges && (lastEquipmentVersion != profile.equipment_version ||
+                lastLevel != profile.level || lastNickname != profile.nickname))
             {
                 rewards = "{\"type\":\"profile_changed\"}";
-                lastProfile = profile;
+                lastEquipmentVersion = profile.equipment_version;
+                lastLevel = profile.level;
+                lastNickname = profile.nickname;
             }
             if (pose.ChangedSince(last))
             {

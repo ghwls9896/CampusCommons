@@ -165,12 +165,17 @@ namespace CampusCommons.Account
    {
     if (gate.Ready)
     {
+     bool playerOverlay = PlayerOverlayOpen();
+     // Keep balances visible in the margins of an open panel, beneath its controls.
+     if (LobbyOverlayOpen || playerOverlay) GUI.depth = 1;
+     DrawProgressHud();
+     GUI.depth = -10000;
      if (LobbyOverlayOpen)
      {
       if (lobbyPanel == LobbyPanel.My) DrawMy();
       else DrawLobbyMenu();
      }
-     else if (!PlayerOverlayOpen())
+     else if (!playerOverlay)
      {
       DrawNameplates();
       if (IsInLobby) DrawMyButton();
@@ -261,7 +266,7 @@ namespace CampusCommons.Account
    if (profile.level < 15 && profile.next_level_total_xp > profile.total_xp)
     xp += $"   ·   다음 레벨까지 {profile.next_level_total_xp - profile.total_xp:N0} XP";
    GUILayout.Label($"Lv.{profile.level}/15   ·   {xp}", label);
-   GUILayout.Label(StyleShopRuntime.Instance ? StyleShopRuntime.Instance.BalanceLabel : "코인 조회 대기", label);
+   GUILayout.Label($"보유 코인  {profile.coins:N0}", label);
    GUILayout.BeginHorizontal();
    GUILayout.Label("닉네임  " + profile.nickname, label);
    if (!editingNickname && GUILayout.Button("닉네임 수정", button, GUILayout.Width(128)))

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using CampusCommons.Account;
 using CampusCommons.GrandLibrary;
 using CampusCommons.TeamProgression;
+using CampusCommons.TeamShop;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -68,7 +69,7 @@ namespace CampusCommons.Multiplayer
                     CheckQuizRoom(avatars, player);
                 }
                 finally { avatars.Clear(); }
-                Debug.Log("PASS lobby/quiz avatar visibility, names, chair pose, room changes and departure");
+                Debug.Log("PASS lobby/quiz avatar visibility, names, chair pose, shop effects, room changes and departure");
                 Finish(0);
             }
             catch (Exception ex)
@@ -115,6 +116,7 @@ namespace CampusCommons.Multiplayer
                 !avatar.GetComponentInChildren<Collider>(true) && !avatar.GetComponentInChildren<AudioListener>(true),
                 "Remote avatar duplicated local gameplay, camera, physics, or audio.");
             CheckBackRewards(avatars, welcome.self_id, other, avatar);
+            CheckShopEffects(avatars, welcome.self_id, other, avatar);
             CheckNameplates(avatars, welcome.self_id, other);
             CheckAppearance(avatars, welcome.self_id, other, avatar, player);
             avatars.Apply(welcome.self_id, new[] { welcome.players[0] });
@@ -176,6 +178,44 @@ namespace CampusCommons.Multiplayer
             Require(player.RequestRoomExit() && player.ConfirmRoomExit(), "Could not return to the library.");
             Require(avatars.Apply("self", peers) == 1 && !remote.gameObject.activeSelf,
                 "Returning to the library must replace quiz participants with lobby participants.");
+        }
+
+        static void CheckShopEffects(LobbyAvatars avatars, string self, LobbyPeer peer, Transform avatar)
+        {
+            void Equip(int mask)
+            {
+                peer.shop_fx_mask = mask;
+                avatars.Apply(self, new[] { peer });
+                avatars.Tick();
+            }
+            bool Visible(string path)
+            {
+                var sprite = avatar.Find(StyleShopEffects.RootName + "/" + path)?.GetComponent<SpriteRenderer>();
+                return sprite && sprite.sprite && sprite.enabled && sprite.gameObject.activeInHierarchy;
+            }
+            Require(!avatar.Find(StyleShopEffects.RootName), "An unequipped participant inherited shop geometry.");
+            Equip(15);
+            Require(Visible("01 - Small stars/Star 0") && Visible("02 - Hearts and twinkles/Heart 0") &&
+                Visible("04 - Soap bubbles/Bubble 0"), "Missing a purchased sprite on the remote participant.");
+            // Move the remote avatar one step and let the normal lobby tick emit a print.
+            var start = avatar.position;
+            avatar.position = start + Vector3.right;
+            peer.pose.x += 1f;
+            avatars.Apply(self, new[] { peer });
+            avatars.Tick();
+            var step = Array.Find(Object.FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None),
+                r => r.name == "Footprint 0" && r.gameObject.layer == avatar.gameObject.layer && r.sprite &&
+                    (r.transform.position - avatar.position).sqrMagnitude < 1f);
+            Require(step && !step.transform.IsChildOf(avatar), "Remote walking must leave a print on the ground.");
+            Equip(2);
+            Require(!Visible("01 - Small stars/Star 0") && Visible("02 - Hearts and twinkles/Heart 0") &&
+                !Visible("04 - Soap bubbles/Bubble 0") && !step.gameObject.activeInHierarchy,
+                "Changing one participant's shop loadout left an unequipped effect visible.");
+            Equip(0);
+            Require(!Visible("02 - Hearts and twinkles/Heart 0"), "Clearing the last shop effect must hide it.");
+            avatar.position = start;
+            peer.pose.x -= 1f;
+            avatars.Apply(self, new[] { peer });
         }
 
         static void CheckBackRewards(LobbyAvatars avatars, string self, LobbyPeer peer, Transform avatar)

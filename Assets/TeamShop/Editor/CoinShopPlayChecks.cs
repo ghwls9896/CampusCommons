@@ -31,8 +31,8 @@ namespace CampusCommons.TeamShop.Editor
         {
             readonly HashSet<string> purchased = new HashSet<string>();
             readonly Dictionary<string, AvatarUserMetadata> looks = new Dictionary<string, AvatarUserMetadata>();
-            public int balance = 145, debits, buys;
-            public bool loseReceipt, rejectRead, unauthorized, wrongUser;
+            public int balance = 145, debits, buys, effectMask, version, effectWrites, imports;
+            public bool loseReceipt, rejectRead, unauthorized, wrongUser, importPending;
             public TaskCompletionSource<bool> hold;
 
             public async Task<T> SendAsync<T>(string method, string path, object body, string bearer, CancellationToken ct)
@@ -51,7 +51,9 @@ namespace CampusCommons.TeamShop.Editor
                         user = new AuthUser { id = user, email_confirmed_at = "date", user_metadata = metadata } };
                 }
                 else if (typeof(T) == typeof(AccountProfile))
-                    reply = new AccountProfile { user_id = bearer, nickname = "상점 검사", level = 1 };
+                    reply = new AccountProfile { user_id = bearer, nickname = "상점 검사", level = 1,
+                        coins = bearer == First ? balance : 0, shop_fx_mask = bearer == First ? effectMask : 0,
+                        equipment_version = bearer == First ? version : 0 };
                 else if (typeof(T) == typeof(StudyReply))
                     reply = new StudyReply { user_id = bearer, day_ms = StudyTime.DayStart(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) };
                 else if (path == "/auth/v1/user" && method == "PUT")
@@ -64,9 +66,11 @@ namespace CampusCommons.TeamShop.Editor
                 {
                     Check(method == "POST" && (bearer == First || bearer == Second), "shop requires player bearer");
                     bool buying = path == "/rest/v1/rpc/shop_buy";
-                    Check(buying || path == "/rest/v1/rpc/shop_read", "unexpected shop route");
+                    bool setting = path == "/rest/v1/rpc/shop_set_effect";
+                    bool importing = path == "/rest/v1/rpc/shop_import_effects";
+                    Check(buying || setting || importing || path == "/rest/v1/rpc/shop_read", "unexpected shop route");
                     if (unauthorized) throw new AccountException(401, "invalid_token");
-                    if (!buying && rejectRead) throw new AccountException(503, "connection_failed");
+                    if (path == "/rest/v1/rpc/shop_read" && rejectRead) throw new AccountException(503, "connection_failed");
                     var pending = hold;
                     hold = null;
                     if (pending != null) await pending.Task;
@@ -87,7 +91,30 @@ namespace CampusCommons.TeamShop.Editor
                         }
                         if (loseReceipt) { loseReceipt = false; throw new AccountException(503, "connection_failed"); }
                     }
+                    if (setting)
+                    {
+                        var intent = JsonUtility.FromJson<Effect>(JsonUtility.ToJson(body));
+                        Check(bearer == First && intent.p_item_id == Fx && purchased.Contains(Fx), "effect intent");
+                        int next = intent.p_equipped ? 1 : 0;
+                        if (next != effectMask) version++;
+                        effectMask = next;
+                        effectWrites++;
+                        importPending = false;
+                        if (loseReceipt) { loseReceipt = false; throw new AccountException(503, "connection_failed"); }
+                    }
+                    if (importing)
+                    {
+                        var ids = JsonUtility.FromJson<Import>(JsonUtility.ToJson(body)).p_item_ids;
+                        Check(bearer == First && importPending && purchased.Contains(Fx) &&
+                            Array.IndexOf(ids, Fx) >= 0, "legacy import");
+                        effectMask = 1;
+                        version++;
+                        imports++;
+                        importPending = false;
+                    }
                     reply = new ShopWallet {
+                        equipped_mask = 0, equipment_version = bearer == First ? version : 0, shop_fx_mask = bearer == First ? effectMask : 0,
+                        legacy_shop_fx_pending = bearer == First && importPending,
                         user_id = wrongUser ? "wrong" : bearer, coins = bearer == First ? balance : 0,
                         owned = bearer == First ? new List<string>(purchased).ToArray() : Array.Empty<string>(),
                         products = new[] { new ShopProduct { id = Fx, price = 100 }, new ShopProduct { id = Shirt, price = 45 } }
@@ -98,6 +125,8 @@ namespace CampusCommons.TeamShop.Editor
         }
 
         [Serializable] sealed class Buy { public string p_item_id; }
+        [Serializable] sealed class Effect { public string p_item_id; public bool p_equipped; }
+        [Serializable] sealed class Import { public string[] p_item_ids; }
         [Serializable] sealed class AvatarEnvelope { public AvatarUserMetadata data; }
 
         public static void Run()
@@ -180,7 +209,14 @@ namespace CampusCommons.TeamShop.Editor
                 await buy;
                 Check(fixture.buys == 1 && fixture.debits == 1 && shop.Owns(Fx) && shop.BalanceLabel.Contains("45"),
                     "double click / lost receipt did not reconcile");
-                Check(shop.ToggleEquip(Fx) && shop.IsEquipped(shop.FindItem(Fx)), "purchased FX did not equip");
+                hold = fixture.hold = new TaskCompletionSource<bool>();
+                fixture.loseReceipt = true;
+                Check(shop.ToggleEquip(Fx) && !shop.IsEquipped(shop.FindItem(Fx)) && !shop.ToggleEquip(Fx),
+                    "pending FX was displayed or duplicate click accepted");
+                hold.SetResult(true);
+                await Until(() => shop.IsEquipped(shop.FindItem(Fx)));
+                Check(fixture.effectWrites == 1 && gate.Session.Profile.equipment_version == 1 &&
+                    gate.Session.Profile.shop_fx_mask == 1 && gate.Session.Profile.coins == 45, "FX/profile receipt mismatch");
 #if CAMPUS_SUNBOX_AVATAR
                 fixture.balance = 0; // Another device spent the last coins after the screen was opened.
                 await shop.BuyAsync(Shirt);
@@ -202,9 +238,10 @@ namespace CampusCommons.TeamShop.Editor
                 hold = fixture.hold = new TaskCompletionSource<bool>();
                 var stale = gate.Session.ReadShopAsync();
                 await gate.LogoutAsync();
-                await gate.LoginAsync("second@example.test", "fixture");
+                var secondLogin = gate.LoginAsync("second@example.test", "fixture");
                 hold.SetResult(true);
                 try { await stale; throw new Exception("stale reply accepted"); } catch (OperationCanceledException) { }
+                await secondLogin;
                 await Until(() => gate.Session.Shop?.user_id == Second);
                 Check(!shop.Owns(Fx) && gate.Session.Shop.coins == 0, "other user's wallet leaked");
                 await gate.LogoutAsync();
@@ -215,6 +252,20 @@ namespace CampusCommons.TeamShop.Editor
                 await Until(() => avatar.ClothingItemTop && avatar.ClothingItemTop.Name == "Shirt");
                 Check(shop.ToggleEquip("starter:Top") && avatar.ClothingItemTop == starter.Clothing, "restore free starter");
 #endif
+                Check(shop.ToggleEquip(Fx), "could not disable FX");
+                await Until(() => !shop.IsEquipped(shop.FindItem(Fx)));
+                await gate.LogoutAsync();
+                // Simulate upgrading a paid account with an old, device-specific outfit.
+                fixture.importPending = true;
+                PlayerPrefs.SetString("CampusCommons.StyleShop.Outfit.v2." + First, legacy);
+                await gate.LoginAsync("first@example.test", "fixture");
+                await Until(() => fixture.imports == 1 && shop.IsEquipped(shop.FindItem(Fx)));
+                Check(shop.ToggleEquip(Fx), "could not disable imported FX");
+                await Until(() => !shop.IsEquipped(shop.FindItem(Fx)));
+                await gate.LogoutAsync();
+                await gate.LoginAsync("first@example.test", "fixture");
+                await Until(() => shop.Owns(Fx));
+                Check(fixture.imports == 1 && !shop.IsEquipped(shop.FindItem(Fx)), "old device save replayed");
                 fixture.unauthorized = true;
                 shop.RefreshWallet();
                 Check(!gate.Session.IsAuthenticated && !shop.Owns(Fx), "revoked session can still equip");

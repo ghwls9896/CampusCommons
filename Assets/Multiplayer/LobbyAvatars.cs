@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using CampusCommons.GrandLibrary;
 using CampusCommons.TeamProgression;
+using CampusCommons.TeamShop;
 using UnityEngine;
 
 namespace CampusCommons.Multiplayer
@@ -169,6 +170,7 @@ namespace CampusCommons.Multiplayer
             readonly LobbyAvatarStyle style;
             LobbyAppearance appliedAppearance;
             RemoteBackRewards backRewards;
+            StyleShopEffects shopEffects;
             Animator rig;
             Transform[] seatBones;
             Quaternion[] standingPose;
@@ -239,7 +241,8 @@ namespace CampusCommons.Multiplayer
                 foreach (Transform part in source)
                 {
                     // The viewer's procedural inventory meshes can be inactive or in editor preview.
-                    if (part.name == LevelCosmeticVisuals.RootName || part.name == CharacterCosmeticEvolution.RootName) continue;
+                    if (part.name == LevelCosmeticVisuals.RootName || part.name == CharacterCosmeticEvolution.RootName ||
+                        part.name == StyleShopEffects.RootName) continue;
                     var joint = new GameObject(part.name).transform;
                     joint.SetParent(destination, false);
                     joint.localPosition = part.localPosition;
@@ -275,6 +278,10 @@ namespace CampusCommons.Multiplayer
                     backRewards = host.AddComponent<RemoteBackRewards>();
                 }
                 if (backRewards) backRewards.Apply(peer.back_rewards, sitting, visual ? visual : root);
+                int fx = peer.shop_fx_mask;
+                if (fx != 0 && shopEffects == null)
+                    shopEffects = new StyleShopEffects(root, root.gameObject.layer);
+                shopEffects?.ApplyMask(fx);
                 if (seated == sitting) return;
                 seated = sitting;
                 if (visual) visual.localPosition = standingOffset + (seated ? new Vector3(0f, -.24f, -.05f) : Vector3.zero);
@@ -296,6 +303,7 @@ namespace CampusCommons.Multiplayer
             {
                 root.SetPositionAndRotation(Vector3.Lerp(root.position, target, blend),
                     Quaternion.Slerp(root.rotation, rotation, blend));
+                shopEffects?.Animate(Time.unscaledTime);
                 bool moving = motion != "idle";
                 bool running = motion == "run";
                 if (animation)
@@ -317,6 +325,7 @@ namespace CampusCommons.Multiplayer
 
             public void Remove()
             {
+                shopEffects?.Destroy();
                 if (!root) return;
                 root.gameObject.SetActive(false);
                 Object.Destroy(root.gameObject);

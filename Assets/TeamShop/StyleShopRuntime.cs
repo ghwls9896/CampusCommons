@@ -17,7 +17,7 @@ namespace CampusCommons.TeamShop
         private sealed class LocalSave
         {
             public string[] baseClothes = new string[5];
-            public string[] equippedFx = Array.Empty<string>();
+            public string[] equippedFx; // Read once for paid accounts that used the old device save.
         }
 
         public static StyleShopRuntime Instance { get; private set; }
@@ -27,7 +27,7 @@ namespace CampusCommons.TeamShop
         private bool busy, refreshFailed;
         private float retryAt;
         private ShopWallet Wallet => IsSignedIn ? account.Shop : null;
-        private readonly HashSet<string> equippedFx = new HashSet<string>(StringComparer.Ordinal);
+        private string[] legacyEffects;
         private readonly string[] baseClothes = new string[5];
 #if CAMPUS_SUNBOX_AVATAR
         // Pinned for this player model so the Starter slot cannot change to
@@ -169,7 +169,7 @@ namespace CampusCommons.TeamShop
             generation = session?.SessionGeneration ?? 0;
             currentUser = user;
             busy = refreshFailed = false;
-            equippedFx.Clear();
+            legacyEffects = null;
             hiddenDuplicateIds.Clear();
             Array.Clear(baseClothes, 0, baseClothes.Length);
 #if CAMPUS_SUNBOX_AVATAR
@@ -253,11 +253,7 @@ namespace CampusCommons.TeamShop
             if (visualEffects == null || !visualEffects.IsValid) return;
             if (Time.unscaledTime < nextFxUpdate) return;
             nextFxUpdate = Time.unscaledTime + .2f;
-            visualEffects.Apply(
-                equippedFx.Contains("fx:cyan_orbits") && Owns("fx:cyan_orbits"),
-                equippedFx.Contains("fx:violet_stars") && Owns("fx:violet_stars"),
-                equippedFx.Contains("fx:golden_halo") && Owns("fx:golden_halo"),
-                equippedFx.Contains("fx:silver_sparks") && Owns("fx:silver_sparks"));
+            visualEffects.ApplyMask(account.Profile.shop_fx_mask);
         }
 
         // The cafe scene already contains a SHOP interaction anchor, but the
@@ -415,42 +411,53 @@ namespace CampusCommons.TeamShop
             return UpdateWalletAsync(item);
         }
 
-        private async Task UpdateWalletAsync(StyleShopItem purchase)
+        private async Task UpdateWalletAsync(StyleShopItem item, bool? equipped = null)
         {
             var session = account;
             int expected = generation;
             bool Current() => this && IsSignedIn && account == session && generation == expected;
             busy = true;
-            feedback = purchase == null ? "잔액과 보유 상품을 확인하고 있습니다." : "구매를 확인하고 있습니다.";
+            feedback = item == null ? "잔액과 보유 상품을 확인하고 있습니다."
+                : equipped.HasValue ? "이펙트 장착 상태를 저장하고 있습니다." : "구매를 확인하고 있습니다.";
             try
             {
-                if (purchase == null)
+                if (item == null)
                 {
-                    await session.ReadShopAsync();
-                    if (Current()) feedback = "인벤토리에서 아이템을 우클릭하면 장착할 수 있습니다.";
+                    var wallet = await session.ReadShopAsync();
+                    if (!Current()) return;
+                    if (wallet.legacy_shop_fx_pending && legacyEffects != null)
+                        await session.ImportShopEffectsAsync(legacyEffects);
+                    if (!Current()) return;
+                    legacyEffects = null;
+                    feedback = "인벤토리에서 아이템을 우클릭하면 장착할 수 있습니다.";
                 }
                 else
                 {
                     try
                     {
-                        await session.BuyShopItemAsync(purchase.Id);
+                        if (equipped.HasValue) await session.SetShopEffectAsync(item.Id, equipped.Value);
+                        else await session.BuyShopItemAsync(item.Id);
                     }
                     catch (AccountException error) when (Current())
                     {
-                        // A lost response can follow a committed debit. Reconcile before enabling retry.
+                        // A response can be lost after commit. Read the authoritative result before a retry.
                         var verified = await session.ReadShopAsync();
                         if (!Current()) return;
-                        if (!verified.Owns(purchase.Id))
+                        if (!verified.Owns(item.Id) || (equipped.HasValue && verified.HasEffect(item.Id) != equipped.Value))
                         {
-                            feedback = error.Code == "insufficient_coins" ? "구매에 필요한 코인이 부족합니다."
+                            feedback = equipped.HasValue ? "이펙트 장착 상태를 저장하지 못했습니다."
+                                : error.Code == "insufficient_coins" ? "구매에 필요한 코인이 부족합니다."
                                 : "구매되지 않았습니다. 가격과 잔액을 확인한 뒤 다시 시도해 주세요.";
                             refreshFailed = false;
                             return;
                         }
                     }
-                    if (Current()) feedback = purchase.Name + " 구매 완료 · 인벤토리에서 장착하세요.";
+                    if (!Current()) return;
+                    feedback = item.Name + (equipped == true ? " 장착" : equipped == false ? " 장착 해제"
+                        : " 구매 완료 · 인벤토리에서 장착하세요.");
                 }
-                if (Current()) refreshFailed = false;
+                nextFxUpdate = 0;
+                refreshFailed = false;
             }
             catch (OperationCanceledException) { }
             catch (Exception)
@@ -459,7 +466,8 @@ namespace CampusCommons.TeamShop
                 {
                     refreshFailed = true;
                     retryAt = Time.unscaledTime + 15f;
-                    feedback = purchase == null ? "잔액 조회 실패 · 잠시 후 다시 시도해 주세요."
+                    feedback = item == null ? "잔액 조회 실패 · 잠시 후 다시 시도해 주세요."
+                        : equipped.HasValue ? "이펙트 장착 상태를 다시 확인해 주세요."
                         : "구매 결과를 확인하지 못했습니다. 잔액과 보유 상품을 다시 조회해 주세요.";
                 }
             }
@@ -524,7 +532,7 @@ namespace CampusCommons.TeamShop
             }
             if (!Owns(item.Id)) return false;
             if (item.Category == StyleShopCategory.Effect)
-                return equippedFx.Contains(item.Id);
+                return Wallet.HasEffect(item.Id);
 #if CAMPUS_SUNBOX_AVATAR
             if (!model || item.Clothing == null) return false;
             var avatar = model.GetComponentInChildren<AvatarCustomization>(true);
@@ -553,9 +561,8 @@ namespace CampusCommons.TeamShop
             { feedback = "소유하지 않은 아이템입니다."; return false; }
             if (item.Category == StyleShopCategory.Effect)
             {
-                if (!equippedFx.Add(id)) equippedFx.Remove(id);
-                Save(); nextFxUpdate = 0;
-                feedback = item.Name + (equippedFx.Contains(id) ? " 장착" : " 장착 해제");
+                if (busy || refreshFailed || ShopWallet.EffectBit(id) == 0) return false;
+                _ = UpdateWalletAsync(item, !Wallet.HasEffect(id));
                 return true;
             }
 #if CAMPUS_SUNBOX_AVATAR
@@ -868,7 +875,7 @@ namespace CampusCommons.TeamShop
             if (!IsSignedIn) return;
             var data = new LocalSave
             {
-                equippedFx = new List<string>(equippedFx).ToArray(),
+                equippedFx = legacyEffects,
                 baseClothes = (string[])baseClothes.Clone()
             };
             PlayerPrefs.SetString(KeyPrefix + currentUser, JsonUtility.ToJson(data));
@@ -884,9 +891,12 @@ namespace CampusCommons.TeamShop
                 LocalSave saved = JsonUtility.FromJson<LocalSave>(json);
                 if (saved == null) return;
                 if (saved.equippedFx != null)
+                {
+                    var selected = new HashSet<string>(StringComparer.Ordinal);
                     foreach (string id in saved.equippedFx)
-                        if (id != null && id.StartsWith("fx:", StringComparison.Ordinal))
-                            equippedFx.Add(id);
+                        if (ShopWallet.EffectBit(id) != 0) selected.Add(id);
+                    legacyEffects = new List<string>(selected).ToArray();
+                }
                 if (saved.baseClothes != null)
                     Array.Copy(saved.baseClothes, baseClothes,
                         Mathf.Min(saved.baseClothes.Length, baseClothes.Length));

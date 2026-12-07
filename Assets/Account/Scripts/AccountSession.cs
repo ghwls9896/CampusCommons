@@ -19,6 +19,7 @@ namespace CampusCommons.Account
   CancellationTokenSource lifetime=new CancellationTokenSource();
   int generation;string access,refresh;long expires;
   Task refreshTask;
+  // Profile and wallet RPCs both return the balance and loadout. Apply their snapshots in request order.
   readonly SemaphoreSlim profileCalls = new SemaphoreSlim(1,1);
   public AuthUser User {get;private set;}
   public string UserId=>User?.id;
@@ -104,9 +105,17 @@ namespace CampusCommons.Account
      var result = await transport.SendAsync<AccountProfile>("POST", path, body, access, linked.Token);
      Current(g, linked.Token);
      if (result == null || result.user_id != UserId || result.level < 1 || result.level > 15 ||
-         result.total_xp < 0 || result.equipment_version < 0 || result.equipped_mask < 0 || result.equipped_mask >= (1 << 11))
+         result.total_xp < 0 || result.coins < 0 || result.shop_fx_mask < 0 || result.shop_fx_mask > 15 ||
+         result.equipment_version < 0 || result.equipped_mask < 0 || result.equipped_mask >= (1 << 11))
       throw new AccountException(502, "invalid_profile");
      Profile = result;
+     if (Shop != null)
+     {
+      Shop.coins = result.coins;
+      Shop.equipped_mask = result.equipped_mask;
+      Shop.shop_fx_mask = result.shop_fx_mask;
+      Shop.equipment_version = result.equipment_version;
+     }
      Changed?.Invoke();
      return result;
     }

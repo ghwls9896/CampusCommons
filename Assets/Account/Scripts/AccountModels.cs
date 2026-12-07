@@ -9,7 +9,7 @@ namespace CampusCommons.Account
  [Serializable] public sealed class AuthUser { public string id,email,email_confirmed_at; public bool is_anonymous; public AvatarUserMetadata user_metadata; }
  [Serializable] public sealed class AvatarUserMetadata { public LobbyAppearance campus_avatar_v1; }
  [Serializable] public sealed class AuthResponse { public string access_token,refresh_token; public long expires_at,expires_in; public AuthUser user; }
- [Serializable] public sealed class AccountProfile { public string user_id,nickname; public int level,equipped_mask; public long total_xp,next_level_total_xp,equipment_version; }
+ [Serializable] public sealed class AccountProfile { public string user_id,nickname; public int level,equipped_mask,shop_fx_mask; public long total_xp,next_level_total_xp,equipment_version,coins; }
  [Serializable] public sealed class EquipRewardRequest {public int p_level;public bool p_equipped;public long p_version;}
  [Serializable] public sealed class Credentials {public string email,password;}
  [Serializable] public sealed class EmailRequest {public string email,type;}
