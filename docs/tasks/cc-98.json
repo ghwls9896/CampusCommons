@@ -1,0 +1,11 @@
+{
+  "id": "cc-98",
+  "title": "상점 이펙트 장착 동기화와 게임 진행 HUD",
+  "owner": "HIGHCHOI",
+  "branch": "codex/shop-fx-hud",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/98",
+  "scope": ["Assets/Account/", "Assets/Multiplayer/", "Assets/TeamShop/", "Assets/TeamInventory/", "Assets/Webcam/", "backend/lobby.py", "backend/tests/", "supabase/migrations/", "supabase/tests/", "docs/account/SHOP_COINS.md"],
+  "shared_files": [],
+  "depends_on": ["#92", "#94"],
+  "validation": ["Supabase Auth 테스트 계정 두 개와 실제 구매·장착·재로그인", "로비 원격 아바타 표시, 해제, 늦은 재입장", "Unity 6000.4.5f1 진행 HUD와 macOS 배포 빌드"]
+}
