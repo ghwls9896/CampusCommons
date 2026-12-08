@@ -222,6 +222,12 @@ namespace CampusCommons.Webcam
             if (selected == "phone" && phone && bones[8] && bones[9])
             {
                 phone.transform.position = (bones[8].position + bones[9].position) * .5f + seat.transform.forward * .025f;
+                if (bones[3])
+                {
+                    Vector3 towardFace = bones[3].position - phone.transform.position;
+                    if (towardFace.sqrMagnitude > .0001f)
+                        phone.transform.rotation = Quaternion.LookRotation(towardFace, seat.transform.up);
+                }
                 CurlFingers(phone.transform.position + Vector3.up * .07f);
             }
             else if (selected == "studying" && pen && bones[9])
