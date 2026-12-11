@@ -19,6 +19,17 @@ namespace CampusCommons.Webcam.Editor
             if (string.IsNullOrWhiteSpace(account) || JsonUtility.FromJson<AccountConnection>(account)?.IsValid() != true)
                 throw new BuildFailedException("Valid AccountConnection.json is required in Assets/Account/Resources.");
         }
+        static void ValidateStudyAvatar()
+        {
+#if CAMPUS_SUNBOX_AVATAR
+            var prefab = Resources.Load<GameObject>("TeamAvatar/LibraryAvatar");
+            var movement = Resources.Load<RuntimeAnimatorController>("TeamAvatar/LibraryMovement");
+            if (prefab && prefab.GetComponentInChildren<Sunbox.Avatars.AvatarCustomization>(true) && movement)
+                return;
+#endif
+            throw new BuildFailedException("Prepare the Sunbox LibraryAvatar prefab, LibraryMovement controller and CAMPUS_SUNBOX_AVATAR for the desktop release. See docs/AVATAR_SETUP.md.");
+        }
+
         static void ValidateQuizResources(IEnumerable<string> assetPaths)
         {
             foreach (string path in assetPaths)
@@ -38,6 +49,7 @@ namespace CampusCommons.Webcam.Editor
             if (report.summary.platform == BuildTarget.StandaloneOSX && UnityEditor.OSXStandalone.UserBuildSettings.architecture != OSArchitecture.ARM64)
                 throw new BuildFailedException("The macOS runtime requires ARM64. Use CampusCommons > Distribution > Build macOS.");
 #endif
+            ValidateStudyAvatar();
             ValidateQuizResources(AssetDatabase.GetAllAssetPaths());
             ValidateAccountConnection(Resources.Load<TextAsset>("AccountConnection")?.text);
             try

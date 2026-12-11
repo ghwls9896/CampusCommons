@@ -20,8 +20,8 @@ Windows 팀원은 [검토·실행 순서](WINDOWS_TEAM.md)를 먼저 확인하�
 
 Mac 빌드 PC는 macOS 15 이상을 지원하는 Apple Swift 도구 모음이 필요합니다. 기존 에디터 개발용 QEV 설치는 `python3.12 Tools/webcam/install_runtime.py --app-only`로 앱과 캡처 도구를 갱신할 수 있습니다.
 
-1. 통합 소스를 받습니다. 필요한 씬/팀 에셋도 포함되어 있어야 합니다.
-2. `Assets/Account/Resources/AccountConnection.json`의 공개 계정 설정을 확인합니다. 깨끗한 체크아웃에서 그대로 2인 퀴즈 클라이언트를 빌드할 수 있습니다. Gemini API 키는 서버에서 관리합니다.
+1. 통합 소스를 받습니다. 빌드에 사용할 프로젝트에 Sunbox 원본, LibraryAvatar 프리팹, LibraryMovement 컨트롤러를 설치하고 Standalone의 CAMPUS_SUNBOX_AVATAR 심볼을 켭니다. [아바타 준비 절차](../AVATAR_SETUP.md)
+2. `Assets/Account/Resources/AccountConnection.json`의 공개 계정 설정을 확인합니다. Gemini API 키는 서버에서 관리합니다.
 3. 해당 OS에서 실행합니다. Unity에서 이 프로젝트가 열려 있으면 먼저 저장하고 닫습니다.
 
 macOS 터미널:
