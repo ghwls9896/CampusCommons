@@ -1,4 +1,5 @@
 import asyncio
+import time
 from unittest.mock import patch
 
 import httpx
@@ -6,6 +7,7 @@ from fastapi import FastAPI
 from . import app as game
 from .check_api import study_pdf, generated_round
 from .rooms import router, enabled
+from . import rooms
 
 
 def test_closed_by_default(monkeypatch):
@@ -19,7 +21,6 @@ def test_two_players(monkeypatch):
         grants.append((uid, source, event_id, units, mode, success))
         return 8 if success else 3
     monkeypatch.setattr('progression.grant_reward', grant)
-    monkeypatch.setattr('liar_game.rooms.VOTING_SECONDS', .1)
     async def run():
         app = FastAPI()
         async def account(request):
@@ -68,13 +69,31 @@ def test_two_players(monkeypatch):
             assert (await post('join','c',code=initial['code'])).is_success
             correct = game.get_session(start['session_id']).game.liar
             wrong = (correct + 1) % 6
-            votes = await asyncio.gather(post('vote',candidate=correct,**ids), post('vote','b',candidate=wrong,**ids))
+            # Cross the deadline after the first two ballots have reached reward storage.
+            # Disk latency on a CI runner must not decide whether a ballot counts.
+            second_accepted = asyncio.Event()
+            accepted = set()
+            create_reward = rooms.RoundReward
+            def record_vote(uid, *args, **kwargs):
+                result = create_reward(uid, *args, **kwargs)
+                accepted.add(uid)
+                if accepted == {'a', 'b'}:
+                    second_accepted.set()
+                return result
+            with patch.object(rooms, 'RoundReward', side_effect=record_vote):
+                pending = asyncio.gather(post('vote', candidate=correct, **ids),
+                                         post('vote', 'b', candidate=wrong, **ids))
+                await asyncio.wait_for(second_accepted.wait(), timeout=10)
+                after_deadline = time.monotonic() + rooms.VOTING_SECONDS + 1
+                with patch.object(rooms, 'time') as clock:
+                    clock.monotonic.return_value = after_deadline
+                    late = (await post('vote', 'c', candidate=correct, **ids)).json()
+                votes = await pending
             assert [v.json()['chosen'] for v in votes] == [correct, wrong]
             assert [v.json()['account_xp'] for v in votes] == [8, 3]
             assert all(v.json()['reward_status'] == 'confirmed' for v in votes)
             replay = await post('vote', candidate=wrong, **ids)
             assert replay.json() == votes[0].json()
-            late = (await post('vote', 'c', candidate=correct, **ids)).json()
             assert late['late'] and late['account_xp'] == 0 and late['reward_status'] == 'ineligible'
             assert sorted(grants) == [
                 ('a', 'liar', initial['round_id'], 1, '', True), ('b', 'liar', initial['round_id'], 1, '', False)]
