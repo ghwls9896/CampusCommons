@@ -19,6 +19,8 @@ namespace CampusCommons.Webcam
         GUIStyle timerText, noticeText, button;
         public bool IsAvailable {get;private set;}
         public bool IsRunning=>session.Running;
+        internal Seat MeasuredSeat => IsRunning && activeSeat && player && activeSeat.occupant == player ? activeSeat : null;
+        internal string StudyActivity => MeasuredSeat ? StudyRecordService.Instance?.Tracker?.Label : null;
         public bool PreviewReady=>cameraTexture && cameraTexture.isPlaying && cameraTexture.width>16;
         public string Status=>failure ?? (message.Length>0?message:session.Label);
         internal bool ShowsSeatHud => IsAvailable && !AccountGate.LobbyOverlayOwnsInput;

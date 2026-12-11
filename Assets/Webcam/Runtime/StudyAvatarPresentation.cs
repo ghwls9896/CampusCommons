@@ -9,15 +9,18 @@ using Sunbox.Avatars;
 namespace CampusCommons.Webcam
 {
     // Presents the confirmed webcam state at the occupied study seat.
-    [DefaultExecutionOrder(300)]
+    [DefaultExecutionOrder(310)]
     public sealed class StudyAvatarPresentation : MonoBehaviour
     {
         static readonly string[] States = { "studying", "drowsy", "phone", "away", "other" };
-        Player player;
+        bool remote;
+        Transform actor;
         Seat seat;
         string selected;
         GameObject props, notebook, pen, laptop, phone, screen;
         Material screenMaterial;
+        Transform simpleHead, simpleBody, simpleLeft, simpleRight;
+        Quaternion headRest, bodyRest, leftRest, rightRest;
         readonly List<Material> materials = new List<Material>();
 #if CAMPUS_SUNBOX_AVATAR
         AvatarCustomization avatar;
@@ -51,29 +54,34 @@ namespace CampusCommons.Webcam
             }
         }
 
+        internal void BindRemote(Transform remoteActor)
+        {
+            remote = true;
+            actor = remoteActor;
+        }
+
         void Update()
         {
+            if (remote) return;
             var webcam = LobbyStudyWebcam.Instance;
-            if (!webcam || !webcam.IsAvailable || !webcam.IsRunning)
+            var occupied = webcam ? webcam.MeasuredSeat : null;
+            actor = occupied ? occupied.occupant.transform : null;
+            Present(occupied, webcam ? webcam.StudyActivity : null);
+        }
+
+        internal void Present(Seat occupied, string activity)
+        {
+            if (!occupied || Array.IndexOf(States, activity) < 0)
             {
-                Clear();
+                if (seat || props) Clear();
                 return;
             }
-            if (!player || !player.isActiveAndEnabled) player = FindAnyObjectByType<Player>();
-            Seat occupied = null;
-            if (player)
-                foreach (var candidate in FindObjectsByType<Seat>())
-                    if (candidate.occupant == player && candidate.GetComponentInParent<StudySeatGroup>())
-                    { occupied = candidate; break; }
-            if (!occupied) { Clear(); return; }
             if (seat != occupied)
             {
                 Clear();
                 seat = occupied;
             }
-            string detected = StudyRecordService.Instance?.Tracker?.Label;
-            if (Array.IndexOf(States, detected) < 0) { Clear(); return; }
-            if (selected != detected) Select(detected);
+            if (selected != activity) Select(activity);
         }
 
         void Select(string state)
@@ -168,12 +176,12 @@ namespace CampusCommons.Webcam
             return item;
         }
 
-#if CAMPUS_SUNBOX_AVATAR
         void LateUpdate()
         {
-            if (!seat || string.IsNullOrEmpty(selected) || !player) return;
-            if (!avatar) avatar = player.GetComponentInChildren<AvatarCustomization>(true);
-            if (!avatar || !avatar.CurrentBase) return;
+            if (!seat || string.IsNullOrEmpty(selected) || !actor) return;
+#if CAMPUS_SUNBOX_AVATAR
+            if (!avatar) avatar = actor.GetComponentInChildren<AvatarCustomization>(true);
+            if (!avatar || !avatar.CurrentBase) { PoseSimpleAvatar(); return; }
             if (currentBase != avatar.CurrentBase.transform)
             {
                 RestorePose();
@@ -232,7 +240,39 @@ namespace CampusCommons.Webcam
             }
             else if (selected == "studying" && pen && bones[9])
                 CurlFingers(pen.transform.position, true);
+#else
+            PoseSimpleAvatar();
+#endif
         }
+
+        void PoseSimpleAvatar()
+        {
+            if (!simpleHead)
+            {
+                var model = remote ? actor : actor.Find("Student character");
+                if (!model) return;
+                simpleBody = model.Find("Body");
+                simpleLeft = model.Find("Left arm");
+                simpleRight = model.Find("Right arm");
+                var head = model.Find("Head");
+                if (!head || !simpleBody || !simpleLeft || !simpleRight) return;
+                simpleHead = head;
+                headRest = head.localRotation;
+                bodyRest = simpleBody.localRotation;
+                leftRest = simpleLeft.localRotation;
+                rightRest = simpleRight.localRotation;
+            }
+            float lean = selected == "drowsy" ? 42 : selected == "studying" ? 12 : selected == "phone" ? 10 : 2;
+            float reach = selected == "away" ? 6 : selected == "phone" ? 60 : 40;
+            float inward = selected == "phone" ? 26 : 8;
+            simpleBody.localRotation = bodyRest * Quaternion.Euler(lean, 0, 0);
+            simpleHead.localRotation = headRest * Quaternion.Euler(lean, 0, 0);
+            simpleLeft.localRotation = leftRest * Quaternion.Euler(-reach, 0, inward);
+            float writing = selected == "studying" ? 3 * Mathf.Sin(Time.time * 1.8f) : 0;
+            simpleRight.localRotation = rightRest * Quaternion.Euler(-reach + writing, 0, -inward);
+        }
+
+#if CAMPUS_SUNBOX_AVATAR
 
         void Rotate(int index, Vector3 angle)
         {
@@ -289,12 +329,21 @@ namespace CampusCommons.Webcam
             RestorePose();
             avatar = null;
 #endif
-            if (props) Destroy(props);
+            if (simpleHead)
+            {
+                simpleHead.localRotation = headRest;
+                if (simpleBody) simpleBody.localRotation = bodyRest;
+                if (simpleLeft) simpleLeft.localRotation = leftRest;
+                if (simpleRight) simpleRight.localRotation = rightRest;
+                simpleHead = null;
+            }
+            if (props) { props.SetActive(false); Destroy(props); }
             foreach (var material in materials) if (material) Destroy(material);
             materials.Clear();
             props = null; screenMaterial = null; seat = null; selected = null;
         }
 
+        void OnDisable() { Clear(); }
         void OnDestroy() { Clear(); }
     }
 }

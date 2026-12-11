@@ -308,3 +308,27 @@ def test_unconfigured_or_incomplete_profile_cannot_join(accounts, monkeypatch):
             assert (failure.value.code, failure.value.reason) == expected
             monkeypatch.delenv('SUPABASE_PUBLISHABLE_KEY', raising=False)
     assert accounts.calls == 1
+
+
+def test_two_accounts_share_study_activity_on_join_change_stand_and_rejoin(live_lobby, accounts):
+    first, second = accounts.issue(1), accounts.issue(2)
+    with join(live_lobby, first) as (a, own):
+        assert own['study_activity_version'] == 1
+        seated = {**MOVE, 'motion': 'idle', 'seq': 1, 'study_activity': 'studying'}
+        a.send(json.dumps(seated))
+        wait_roster(a, lambda rows: rows[0].get('study_activity') == 'studying')
+        with join(live_lobby, second) as (b, welcome):
+            def observed(rows):
+                return next(row for row in rows if row['id'] == own['self_id'])
+            assert observed(welcome['players'])['study_activity'] == 'studying'
+            b.send(json.dumps({**seated, 'x': 4, 'study_activity': 'other'}))
+            wait_roster(a, lambda rows: any(r['id'] == welcome['self_id'] and
+                                            r.get('study_activity') == 'other' for r in rows))
+            for seq, activity in enumerate(('phone', 'other', 'away', 'drowsy'), 2):
+                a.send(json.dumps({**seated, 'seq': seq, 'study_activity': activity}))
+                wait_roster(b, lambda rows: observed(rows).get('study_activity') == activity)
+            a.send(json.dumps({**MOVE, 'seq': 6}))
+            rows = wait_roster(b, lambda rows: observed(rows)['pose']['seq'] == 6)
+            assert 'study_activity' not in observed(rows)
+        with join(live_lobby, second) as (_, welcome):
+            assert 'study_activity' not in observed(welcome['players'])

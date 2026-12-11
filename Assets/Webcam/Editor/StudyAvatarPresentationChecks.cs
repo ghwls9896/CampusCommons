@@ -57,7 +57,8 @@ public static class StudyAvatarPresentationChecks
             var seat = new GameObject("Test seat").AddComponent<Seat>();
             seat.transform.SetParent(group.transform);
             seat.occupant = player;
-            Field(typeof(StudyAvatarPresentation), "player").SetValue(presentation, player);
+            Field(typeof(LobbyStudyWebcam), "player").SetValue(webcam, player);
+            Field(typeof(LobbyStudyWebcam), "activeSeat").SetValue(webcam, seat);
             var update = typeof(StudyAvatarPresentation).GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance);
             update.Invoke(presentation, null);
             Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) == null, "Props appeared before a confirmed state");
@@ -65,6 +66,13 @@ public static class StudyAvatarPresentationChecks
             Check(Resources.Load<GameObject>("StudyAvatarProps/Pen/source/pen_texture"), "Pen missing");
             Check(Resources.Load<GameObject>("StudyAvatarProps/Phone/source/shouji1"), "Phone missing");
             Check(typeof(StudyAvatarPresentation).GetMethod("OnGUI", BindingFlags.NonPublic | BindingFlags.Instance) == null, "Manual controls remain");
+
+            // A remote participant receives only a seat and a public activity, without a local camera.
+            var peer = new GameObject("Late participant");
+            var remote = peer.AddComponent<StudyAvatarPresentation>();
+            var bind = typeof(StudyAvatarPresentation).GetMethod("BindRemote", BindingFlags.NonPublic | BindingFlags.Instance);
+            var present = typeof(StudyAvatarPresentation).GetMethod("Present", BindingFlags.NonPublic | BindingFlags.Instance);
+            bind.Invoke(remote, new object[] { peer.transform });
 
             for (int stateIndex = 0; stateIndex < States.Length; stateIndex++)
             {
@@ -75,6 +83,13 @@ public static class StudyAvatarPresentationChecks
                 Check(tracker.Label == States[stateIndex], "Tracker did not confirm " + States[stateIndex]);
                 update.Invoke(presentation, null);
                 Check((string)Field(typeof(StudyAvatarPresentation), "selected").GetValue(presentation) == States[stateIndex], "Wrong presentation for " + States[stateIndex]);
+                present.Invoke(remote, new object[] { seat, tracker.Label });
+                foreach (string prop in new[] { "phone", "pen", "laptop", "notebook" })
+                {
+                    var field = Field(typeof(StudyAvatarPresentation), prop);
+                    Check(((GameObject)field.GetValue(remote)).activeSelf == ((GameObject)field.GetValue(presentation)).activeSelf,
+                        "Remote prop mismatch: " + prop + " / " + tracker.Label);
+                }
                 var notebook = (GameObject)Field(typeof(StudyAvatarPresentation), "notebook").GetValue(presentation);
                 var pen = (GameObject)Field(typeof(StudyAvatarPresentation), "pen").GetValue(presentation);
                 var phone = (GameObject)Field(typeof(StudyAvatarPresentation), "phone").GetValue(presentation);
@@ -91,6 +106,8 @@ public static class StudyAvatarPresentationChecks
                     Check(Mathf.Abs(laptop.transform.localPosition.x - (stateIndex == 4 ? 0 : -.18f)) < .001f, "Laptop position mismatch");
                 }
             }
+            present.Invoke(remote, new object[] { null, null });
+            Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(remote) == null, "Remote props remained after standing");
             seat.occupant = null;
             update.Invoke(presentation, null);
             Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) == null, "Props remained after leaving the seat");

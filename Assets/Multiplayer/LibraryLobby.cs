@@ -92,7 +92,7 @@ namespace CampusCommons.Multiplayer
                 nextSample = Time.unscaledTime + .101f;
                 var inventory = CosmeticEquipmentState.Instance;
                 int rewards = connection.SupportsBackRewards && inventory ? inventory.SharedBackRewards : 0;
-                connection.Publish(avatars.Sample(), connection.SupportsAppearance ? avatars.SampleAppearance() : null, rewards);
+                connection.Publish(avatars.Sample(connection.SupportsStudyActivity), connection.SupportsAppearance ? avatars.SampleAppearance() : null, rewards);
             }
             avatars.Tick();
         }
