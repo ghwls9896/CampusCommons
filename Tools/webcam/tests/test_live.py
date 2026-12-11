@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import probe
 import live
+from screen_study import Window
 
 
 @contextmanager
@@ -43,6 +44,121 @@ class ModelReply(BaseHTTPRequestHandler):
 
 
 class LiveTests(unittest.TestCase):
+    def test_study_frame_automatically_checks_the_active_window_after_permission(self):
+        class Desktop:
+            active_window = Window('11', 22, 'chrome.exe', 'Chrome', '교재.pdf')
+            allowed = False
+
+            def permitted(self):
+                return self.allowed
+
+            def active(self):
+                return self.active_window
+
+            def capture(self, window):
+                return window.title.encode(), ''
+
+        class Camera:
+            device = 'fixture'
+
+            def classify_pose(self, _):
+                return {'state': 'screen', 'mode': 'fast',
+                        'probabilities': dict(paper=.04, screen=.86, phone=0, other=.1, away=0, drowsy=0)}
+
+            def classify_screen(self, image, **kwargs):
+                return 'study' if image == '교재.pdf'.encode() else 'other'
+
+        with running(live.Handler) as (server, endpoint):
+            desktop = Desktop()
+            live.configure(server, Camera(), 'Fixture', unity=True, desktop=desktop, auto_screen=True)
+            with server.screen:
+                def post(path, data=b'', content_type='application/json', token=server.token):
+                    request = Request(endpoint + path, data=data, headers={
+                        'Origin': endpoint, 'X-Session-Token': token, 'Content-Type': content_type})
+                    with urlopen(request) as response:
+                        return json.load(response)
+
+                camera = b'\xff\xd8\xfffixture'
+                with self.assertRaises(HTTPError) as rejected:
+                    post('/api/study/permission', token='')
+                self.assertEqual(rejected.exception.code, 403)
+                rejected.exception.close()
+                self.assertFalse(post('/api/study-frame', camera, 'image/jpeg')['observed'])
+                self.assertFalse(post('/api/study/permission')['enabled'])
+                self.assertFalse(post('/api/study-frame', camera, 'image/jpeg')['observed'])
+                desktop.allowed = True
+                def first_observation():
+                    result = post('/api/study-frame', camera, 'image/jpeg')
+                    if not result['observed']:
+                        server.screen.pending.result(2)
+                        result = post('/api/study-frame', camera, 'image/jpeg')
+                    return result
+                self.assertEqual(first_observation()['state'], 'studying')
+                self.assertTrue(server.screen.enabled)
+                combined = post('/api/study-frame', camera, 'image/jpeg')
+                self.assertEqual(combined['state'], 'studying')
+                self.assertEqual(set(combined['probabilities']), {'studying', 'phone', 'other', 'away', 'drowsy'})
+                self.assertNotIn('교재.pdf', json.dumps(combined, ensure_ascii=False))
+                desktop.active_window = Window('99', 33, 'discord.exe', 'Discord', '친구와 대화')
+                changed = first_observation()
+                self.assertEqual(changed['state'], 'other')
+                self.assertGreater(changed['window_revision'], combined['window_revision'])
+                desktop.active_window = Window('11', 22, 'chrome.exe', 'Chrome', '새 영상 - YouTube')
+                with server.model_lock:
+                    preview = post('/api/study-window')
+                self.assertEqual(preview['screen'], 'other')
+                self.assertGreater(preview['window_revision'], changed['window_revision'])
+                self.assertNotIn('YouTube', json.dumps(preview))
+                self.assertEqual(first_observation()['state'], 'other')
+
+    def test_focus_switch_and_parallel_capture_with_camera_priority(self):
+        from unittest.mock import Mock, patch
+        captured = threading.Event()
+        desk = Mock()
+        desk.permitted.return_value = True
+        external = Window('1', 101, 'pdf', 'Reader', 'Lecture')
+        unity = Window('2', 98, 'unity', 'Editor', 'Inspector')
+        desk.active.return_value = unity
+
+        def capture(window):
+            captured.set()
+            return b'paper', ''
+        desk.capture.side_effect = capture
+        model = Mock()
+        model.classify_screen.return_value = 'study'
+        model.classify_pose.return_value = {'mode': 'fast', 'state': 'screen',
+            'probabilities': dict(paper=.03, screen=.92, phone=0, away=0, drowsy=0, other=.05)}
+        with patch.dict('os.environ', QEV_PARENT_PID='98'), running(live.Handler) as (server, url):
+            live.configure(server, model, 'test', unity=True, desktop=desk, auto_screen=True)
+            def frame(focus):
+                req = Request(url+'/api/study-frame', data=b'\xff\xd8\xfftest', headers={
+                    'Content-Type': 'image/jpeg', 'Origin': url, 'X-Session-Token': server.token,
+                    'X-Unity-Focused': '1' if focus else '0', 'X-Study-Overlay': '987'})
+                with urlopen(req) as response:
+                    return json.load(response)
+            with server.screen:
+                self.assertEqual(frame(True).get('state'), 'other')
+                self.assertEqual(desk.overlay_pid, 987)
+                desk.capture.assert_not_called()
+                desk.active.return_value = external
+                self.assertEqual(frame(True)['state'], 'studying')  # Native foreground changed before Unity's callback.
+                captured.clear()
+                server.screen.suspend()
+                def phone(_):
+                    self.assertTrue(captured.wait(2))
+                    return {'mode': 'fast', 'state': 'phone', 'probabilities':
+                            dict(paper=0, screen=.05, phone=.95, away=0, drowsy=0, other=0)}
+                model.classify_pose.side_effect = phone
+                self.assertEqual(frame(False)['state'], 'phone')
+                desk.active.return_value = unity
+                self.assertEqual(frame(True)['state'], 'phone')
+                self.assertIsNone(server.screen.current)
+                model.classify_pose.side_effect = None
+                desk.active.return_value = Window('2', 98, 'unity', 'Editor', 'Inspector')
+                count = desk.capture.call_count
+                self.assertEqual(frame(False)['state'], 'other')
+                self.assertEqual(count, desk.capture.call_count)
+
     def test_model_protocol_errors_remain_unknown(self):
         for code, body, extra in ((500, b'failed', 0), (302, b'', 0),
                                   (200, b'not json', 0), (200, b'{}', 20)):

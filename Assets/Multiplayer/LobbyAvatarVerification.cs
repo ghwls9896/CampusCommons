@@ -117,6 +117,16 @@ namespace CampusCommons.Multiplayer
             CheckBackRewards(avatars, welcome.self_id, other, avatar);
             CheckNameplates(avatars, welcome.self_id, other);
             CheckAppearance(avatars, welcome.self_id, other, avatar, player);
+            var sofa = Array.Find(Object.FindObjectsByType<Seat>(FindObjectsSortMode.None),
+                seat => seat.name.StartsWith("Sofa Seat ", StringComparison.Ordinal));
+            Require(sofa, "Missing lobby sofa");
+            var anchor = sofa.transform.position - Vector3.up * .72f;
+            other.pose = new LobbyMove { x = anchor.x, y = anchor.y, z = anchor.z, motion = "idle" };
+            other.study_activity = "phone";
+            avatars.Apply(welcome.self_id, welcome.players);
+            var props = GameObject.Find("Study activity props");
+            Require(props && Vector3.Distance(props.transform.position, sofa.transform.position) < .01f,
+                "Remote study activity missing at the lobby sofa");
             avatars.Apply(welcome.self_id, new[] { welcome.players[0] });
             Require(!avatar.gameObject.activeSelf, "Departed avatar remained visible.");
         }

@@ -16,7 +16,9 @@
     "Tools/distribution/smoke_runtime.py",
     "docs/study/RECORDS.md",
     "docs/distribution/DESKTOP.md",
-    "docs/tasks/cc-66.md"
+    "docs/tasks/cc-66.md",
+    "Assets/Multiplayer/LobbyAvatars.cs",
+    "Assets/Multiplayer/LobbyAvatarVerification.cs"
   ],
   "shared_files": [],
   "depends_on": [],

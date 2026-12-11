@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Linq;
 using System.Reflection;
@@ -5,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CampusCommons.Account;
 using CampusCommons.GrandLibrary;
+using CampusCommons.Multiplayer;
 using CampusCommons.Webcam;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -31,7 +33,12 @@ public static class LobbyAccountMenuVerification
             if (typeof(T) == typeof(AuthResponse))
                 result = new AuthResponse
                 {
-                    user = new AuthUser { id = FixtureUser, email_confirmed_at = "fixture" },
+                    user = new AuthUser {
+                        id = FixtureUser, email_confirmed_at = "fixture",
+                        user_metadata = new AvatarUserMetadata {
+                            campus_avatar_v1 = new LobbyAppearance { items = new string[5], colors = new int[5] }
+                        }
+                    },
                     access_token = "fixture", refresh_token = "fixture", expires_in = 3600
                 };
             else if (typeof(T) == typeof(AccountProfile))
@@ -169,7 +176,7 @@ public static class LobbyAccountMenuVerification
         study.SendMessage("OnApplicationFocus", false);
 
         var seat = UnityEngine.Object.FindObjectsByType<Seat>().First(item =>
-            !item.occupant && Mathf.Abs(item.transform.position.x) < 30);
+            !item.occupant && item.name.StartsWith("Sofa Seat ", StringComparison.Ordinal));
         var body = player.GetComponent<CharacterController>();
         body.enabled = false;
         player.transform.position = seat.transform.position - Vector3.up * .6f;
@@ -182,15 +189,92 @@ public static class LobbyAccountMenuVerification
 
         var statusFor = typeof(LobbyStudyWebcam).GetMethod("StatusFor", Private);
         string Status() => (string)statusFor.Invoke(study, new object[] { player });
-        Check(!study.IsRunning && Status() == null, "Sitting must wait for Start");
+        Check(!study.IsRunning && Status() == null, "Background seating must wait for focus");
+        study.SendMessage("OnApplicationFocus", true);
+        typeof(LobbyStudyWebcam).GetMethod("Update", Private).Invoke(study, null);
+        Check((bool)typeof(LobbyStudyWebcam).GetField("openingPreview", Private).GetValue(study),
+            "Focused seating should start preparing the camera without a button");
+        // Cancel before the first device request. The remainder uses deterministic model replies.
+        study.StopStudy();
+
+        var diagnostics = typeof(LobbyStudyWebcam).GetField("startup", Private);
+        var diagnosticLines = new List<string>();
+        var attempt = Activator.CreateInstance(diagnostics.FieldType, "fixture", (Action<string>)diagnosticLines.Add);
+        diagnostics.SetValue(study, attempt);
+        var accept = diagnostics.FieldType.GetMethod("Accept");
+        accept.Invoke(attempt, new object[] { "STUDY_STAGE weights_cpu" });
+        accept.Invoke(attempt, new object[] { "STUDY_ERROR memory MemoryError" });
+        typeof(LobbyStudyWebcam).GetMethod("StartupFailed", Private).Invoke(study,
+            new object[] { "exit", "모델 프로세스가 종료됐습니다.", "exit=1" });
+        Check(study.IsAvailable && !study.IsRunning && study.Status.Contains("메모리") &&
+            study.Status.Contains("CPU") && diagnosticLines.Last().Contains("stage=weights_cpu"), "Missing startup failure diagnosis");
+        typeof(LobbyStudyWebcam).GetMethod("RetryFromSeat", Private).Invoke(study, null);
+        Check(seat.occupant == player &&
+            (bool)typeof(LobbyStudyWebcam).GetField("openingPreview", Private).GetValue(study),
+            "Retry should restart preparation without losing the seat");
+        study.StopStudy();
 
         var records = StudyRecordService.Instance;
         var session = (StudySession)typeof(LobbyStudyWebcam).GetField("session", Private).GetValue(study);
         Check(records.Begin() && session.Begin(true, true), "The fixture session could not start");
         double captured = Time.realtimeSinceStartupAsDouble;
-        for (int i = 0; i < 5; i++) records.Observe(captured + i, new[] { 1d, 0d, 0d, 0d, 0d });
+        var applyFrame = typeof(LobbyStudyWebcam).GetMethod("ApplyFrame", Private);
+        bool Apply(string json, double at) => (bool)applyFrame.Invoke(study, new object[] { json, at, session.Epoch });
+        const string unreadable = "{\"ok\":true,\"mode\":\"fast\",\"observed\":false,\"screen\":\"unknown\",\"reason\":\"camera_unreadable\"}";
+        const string noScreen = "{\"ok\":true,\"mode\":\"fast\",\"observed\":false,\"screen\":\"unknown\"}";
+        const string reading = "{\"ok\":true,\"mode\":\"fast\",\"observed\":true,\"state\":\"studying\",\"probabilities\":{\"studying\":1}}";
+        Check(Apply(unreadable, captured) && study.Status == "카메라 영상 확인 필요", "Unreadable first frame ended analysis");
+        Check(Apply(noScreen, captured + 1) && study.IsRunning && records.SessionMilliseconds == 0,
+            "Waiting for screen evidence should preserve the session without credit");
+        foreach (var notice in new[] {
+            ("screen_analyzing", "새 화면 분석 중"), ("screen_permission", "화면 분석 권한 필요"),
+            ("screen_ambiguous", "화면 내용 구분 중"), ("screen_model_failed", "화면 분석 재시도 중") })
+        {
+            Check(Apply(unreadable.Replace("camera_unreadable", notice.Item1), captured + 1)
+                && Status() == notice.Item2, "Unexpected screen status for " + notice.Item1);
+        }
+        Check(Apply(reading, captured + 1.5) && Status() == "공부중" && records.SessionMilliseconds == 0,
+            "First confident webcam result should be visible before study time confirmation");
+        for (int i = 2; i < 7; i++) Check(Apply(reading, captured + i), "Valid frame after observation gap was lost");
         Check(records.SessionMilliseconds > 0 && records.TodayMilliseconds > 65000,
             "The session and daily timers should include classified study time");
+        long beforeSwitch = records.SessionMilliseconds;
+        study.SendMessage("OnApplicationFocus", false);
+        Check(Status() == "공부중" && study.Status == Status(), "Focus loss hid the last label");
+        Check(Apply(unreadable.Replace("camera_unreadable", "screen_analyzing"), captured + 7)
+            && Status() == "공부중" && records.SessionMilliseconds == beforeSwitch, "Waiting window counted or flickered");
+        string external = reading.Replace("\"ok\":", "\"window_revision\":2,\"ok\":");
+        Check(Apply(external, captured + 8) && Status() == "공부중" && records.SessionMilliseconds == beforeSwitch,
+            "Provisional external window frame replaced the last label");
+        string nextWindow = external.Replace("studying", "other").Replace("revision\":2", "revision\":3")
+            .Replace("\"ok\":", "\"screen\":\"other\",\"ok\":");
+        Check(Apply(nextWindow, captured + 9) && Status() == "다른활동중" && records.SessionMilliseconds == beforeSwitch,
+            "A second external window must publish its own result and exclude the pending interval");
+        var peek = typeof(LobbyStudyWebcam).GetMethod("ApplyWindowPreview", Private);
+        void Preview(int revision, string evidence) => peek.Invoke(study, new object[] { revision, evidence, session.Epoch });
+        Check(Apply(nextWindow.Replace("\"ok\":", "\"screen_engaged\":true,\"ok\":"), captured + 9.1), "External webcam sample missing");
+        Preview(4, "study");
+        Check(Status() == "공부중" && records.SessionMilliseconds == beforeSwitch && records.Tracker.WaitingForWindowDecision,
+            "New paper preview must switch immediately without starting time");
+        Preview(3, "other");
+        Check(Apply(nextWindow, captured + 9.2) && Status() == "공부중", "Late video evidence replaced the paper");
+        Preview(5, "other");
+        Check(Status() == "다른활동중" && records.SessionMilliseconds == beforeSwitch, "Video did not switch promptly");
+        string pending = unreadable.Replace("camera_unreadable", "screen_ambiguous")
+            .Replace("\"ok\":", "\"window_revision\":5,\"ok\":");
+        Check(Apply(pending, captured + 9.4) && Status() == "다른활동중", "Transient screen status obscured the activity");
+        study.SendMessage("OnApplicationFocus", true);
+        Check(Status() == "다른활동중", "Returning to Unity replaced the last confirmed label");
+        string focusedFrame = reading.Replace("\"ok\":", "\"window_revision\":6,\"ok\":");
+        double next = captured + 10;
+        foreach (var activity in new[] { "drowsy", "phone", "away" })
+        {
+            if (activity == "drowsy")
+                Check(Apply(focusedFrame.Replace("studying", activity), next++) && Status() != "자는중",
+                    "A single resting frame must not confirm sleep");
+            Check(Apply(focusedFrame.Replace("studying", activity), next++)
+                && Status() == StudySession.LabelFor(activity), "Confirmed observation was delayed for " + activity);
+        }
         foreach (var state in new[] { "studying", "drowsy", "away", "phone", "other" })
         {
             Check(session.Apply(session.Epoch, state) && Status() == StudySession.LabelFor(state),

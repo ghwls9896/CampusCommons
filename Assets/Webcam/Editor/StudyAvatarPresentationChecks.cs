@@ -81,6 +81,7 @@ public static class StudyAvatarPresentationChecks
                 scores[ScoreIndices[stateIndex]] = 1;
                 for (int sample = 0; sample <= 18; sample++) tracker.Observe(sample * .5, scores);
                 Check(tracker.Label == States[stateIndex], "Tracker did not confirm " + States[stateIndex]);
+                Check(session.Apply(session.Epoch, tracker.Label), "Session discarded the confirmed state");
                 update.Invoke(presentation, null);
                 Check((string)Field(typeof(StudyAvatarPresentation), "selected").GetValue(presentation) == States[stateIndex], "Wrong presentation for " + States[stateIndex]);
                 present.Invoke(remote, new object[] { seat, tracker.Label });
@@ -114,7 +115,7 @@ public static class StudyAvatarPresentationChecks
             seat.occupant = player;
             tracker.Break();
             update.Invoke(presentation, null);
-            Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) == null, "Stale props after tracker reset");
+            Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) != null, "A pending observation hid the last presented activity");
             session.Stop();
             update.Invoke(presentation, null);
             Check(Field(typeof(StudyAvatarPresentation), "selected").GetValue(presentation) == null, "Stopped session retained a state");
