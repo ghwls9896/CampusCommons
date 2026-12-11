@@ -1,0 +1,33 @@
+{
+  "id": "cc-106",
+  "title": "웹캠 상태에 따른 아바타 자세와 공부 소품",
+  "owner": "ghwls9896",
+  "branch": "codex/cc-106-study-avatar",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/106",
+  "scope": [
+    "Assets/Webcam/Runtime/StudyAvatarPresentation.cs",
+    "Assets/Webcam/Runtime/StudyAvatarPresentation.cs.meta",
+    "Assets/Webcam/Editor/StudyAvatarPresentationChecks.cs",
+    "Assets/Webcam/Editor/StudyAvatarPresentationChecks.cs.meta",
+    "Assets/Resources/StudyAvatarProps/",
+    "Assets/Resources/StudyAvatarProps.meta",
+    "docs/tasks/cc-106.json",
+    "docs/tasks/cc-106.md",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
+    "Assets/Multiplayer/LibraryLobby.cs",
+    "Assets/Multiplayer/LobbyAvatars.cs",
+    "Assets/Multiplayer/LobbyChannel.cs",
+    "backend/lobby.py",
+    "backend/tests/test_lobby.py",
+    "docs/multiplayer/LOBBY.md"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 컴파일 및 웹캠 상태 전환과 세션 종료 검사",
+    "Sunbox 설치 여부에 따른 컴파일",
+    "사용자 제공 소품 및 화면 리소스 검사",
+    "두 계정의 로비 WebSocket, 늦은 입장과 다섯 상태 전환, 퇴석과 재입장",
+    "Unity 두 클라이언트의 로컬·원격 자세와 소품 확인"
+  ]
+}

@@ -10,19 +10,29 @@ using UnityEngine;
 namespace CampusCommons.Multiplayer
 {
     [Serializable]
-    internal sealed class LobbyMove
+    internal class LobbyMove
     {
         public string type = "move";
         public int seq;
         public float x, y, z, yaw;
         public string motion;
 
+        public virtual string StudyActivity => null;
+
         public bool ChangedSince(LobbyMove previous)
         {
-            return previous == null || motion != previous.motion ||
+            return previous == null || motion != previous.motion || StudyActivity != previous.StudyActivity ||
                 Mathf.Abs(x - previous.x) > .001f || Mathf.Abs(y - previous.y) > .001f ||
                 Mathf.Abs(z - previous.z) > .001f || Mathf.Abs(Mathf.DeltaAngle(yaw, previous.yaw)) > .25f;
         }
+    }
+
+    // Only send the extra field after the server advertises support.
+    [Serializable]
+    internal sealed class LobbyStudyMove : LobbyMove
+    {
+        public string study_activity;
+        public override string StudyActivity => study_activity;
     }
 
     // Unity fills these public fields from the #45 wire format.
@@ -30,7 +40,7 @@ namespace CampusCommons.Multiplayer
     [Serializable]
     internal sealed class LobbyPeer
     {
-        public string id, nickname;
+        public string id, nickname, study_activity;
         public int slot, level, back_rewards, shop_fx_mask;
         public LobbyMove pose;
         public LobbyAppearance appearance;
@@ -41,7 +51,7 @@ namespace CampusCommons.Multiplayer
     {
         public string type, self_id;
         public long revision;
-        public int appearance_version, back_rewards_version;
+        public int appearance_version, back_rewards_version, study_activity_version;
         public LobbyPeer[] players;
     }
 #pragma warning restore 0649
@@ -60,6 +70,7 @@ namespace CampusCommons.Multiplayer
         int lastLevel;
         string lastNickname;
         bool supportsProfileChanges;
+        public bool SupportsStudyActivity { get; private set; }
         public bool SupportsAppearance { get; private set; }
 
         public void Stop()
@@ -146,6 +157,7 @@ namespace CampusCommons.Multiplayer
                     var frame = JsonUtility.FromJson<LobbyFrame>(Encoding.UTF8.GetString(buffer, 0, length));
                     if (frame?.type == "welcome")
                     {
+                        SupportsStudyActivity = frame.study_activity_version == 1;
                         SupportsAppearance = frame.appearance_version == 1;
                         supportsProfileChanges = frame.back_rewards_version >= 2;
                     }

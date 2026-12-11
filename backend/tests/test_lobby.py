@@ -331,3 +331,53 @@ def test_unconfigured_or_incomplete_profile_cannot_join(accounts, monkeypatch):
             assert (failure.value.code, failure.value.reason) == expected
             monkeypatch.delenv('SUPABASE_PUBLISHABLE_KEY', raising=False)
     assert accounts.calls == 1
+
+
+def test_two_accounts_share_study_activity_on_join_change_stand_and_rejoin(live_lobby, accounts):
+    first, second = accounts.issue(1), accounts.issue(2)
+    with join(live_lobby, first) as (a, own):
+        assert own['study_activity_version'] == 1
+        seated = {**MOVE, 'motion': 'idle', 'seq': 1, 'study_activity': 'studying'}
+        a.send(json.dumps(seated))
+        wait_roster(a, lambda rows: rows[0].get('study_activity') == 'studying')
+        with join(live_lobby, second) as (b, welcome):
+            def observed(rows):
+                return next(row for row in rows if row['id'] == own['self_id'])
+            assert observed(welcome['players'])['study_activity'] == 'studying'
+            b.send(json.dumps({**seated, 'x': 4, 'study_activity': 'other'}))
+            wait_roster(a, lambda rows: any(r['id'] == welcome['self_id'] and
+                                            r.get('study_activity') == 'other' for r in rows))
+            for seq, activity in enumerate(('phone', 'other', 'away', 'drowsy'), 2):
+                a.send(json.dumps({**seated, 'seq': seq, 'study_activity': activity}))
+                wait_roster(b, lambda rows: observed(rows).get('study_activity') == activity)
+            a.send(json.dumps({**MOVE, 'seq': 6}))
+            rows = wait_roster(b, lambda rows: observed(rows)['pose']['seq'] == 6)
+            assert 'study_activity' not in observed(rows)
+        with join(live_lobby, second) as (_, welcome):
+            assert 'study_activity' not in observed(welcome['players'])
+
+
+def test_study_and_shop_effects_remain_independent_for_late_viewer(live_lobby, accounts):
+    first, second = accounts.issue(1), accounts.issue(2)
+    accounts.profiles[first]['shop_fx_mask'] = 1
+    with join(live_lobby, first) as (a, welcome):
+        aid = welcome['self_id']
+        def shows(rows, activity, mask):
+            return any(peer['id'] == aid and peer.get('study_activity') == activity
+                       and peer.get('shop_fx_mask', 0) == mask for peer in rows)
+        move = {**MOVE, 'motion': 'idle', 'study_activity': 'studying'}
+        a.send(json.dumps(move))
+        wait_roster(a, lambda rows: shows(rows, 'studying', 1))
+        with join(live_lobby, second) as (b, late):
+            assert shows(late['players'], 'studying', 1)
+            assert late['study_activity_version'] == 1 and late['back_rewards_version'] == 2
+            for mask in (2, 4, 8, 0, 15):
+                accounts.profiles[first]['shop_fx_mask'] = mask
+                a.send(json.dumps({'type': 'profile_changed'}))
+                wait_roster(b, lambda rows: shows(rows, 'studying', mask))
+            a.send(json.dumps({**move, 'seq': move['seq'] + 1, 'study_activity': 'phone'}))
+            wait_roster(b, lambda rows: shows(rows, 'phone', 15))
+            a.send(json.dumps({**MOVE, 'seq': move['seq'] + 2}))
+            wait_roster(b, lambda rows: shows(rows, None, 15))
+        with join(live_lobby, second) as (_, back):
+            assert shows(back['players'], None, 15)

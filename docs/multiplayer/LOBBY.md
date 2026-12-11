@@ -28,7 +28,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1 --ws-max-size
 3. `welcome.players`는 본인을 포함한 현재 명단이다. `self_id`는 이 연결에서 본인에게 발급한 공개 ID다. 이름이 같은 사람도 있으므로 Unity는 `id`로 아바타를 구분하고, `self_id`와 일치하는 항목에는 기존 로컬 캐릭터를 사용한다.
 
 ```json
-{"type":"welcome","revision":1,"appearance_version":1,"back_rewards_version":2,"self_id":"11111111111111111111111111111111","players":[{"id":"11111111111111111111111111111111","nickname":"도서관학생","level":1,"slot":0,"pose":null}]}
+{"type":"welcome","revision":1,"appearance_version":1,"back_rewards_version":2,"study_activity_version":1,"self_id":"11111111111111111111111111111111","players":[{"id":"11111111111111111111111111111111","nickname":"도서관학생","level":1,"slot":0,"pose":null}]}
 ```
 
 `nickname`과 `level`(1~15)은 서버가 계정 프로필에서 확인한 값이며 이름표에 함께 표시한다. 레벨을 보내지 않는 이전 서버와 연결한 클라이언트는 닉네임만 표시한다.
@@ -93,3 +93,9 @@ Lv.5~15 보상의 장착 여부는 계정의 `equipped_mask`에서 `1 << (레벨
 ## 검증
 
 `backend`에서 `python -m pip install -r requirements-dev.txt` 후 `python -m pytest -q`를 실행한다. 로비 테스트는 실제 루프백 Uvicorn 소켓으로 명단·이동·퇴장·8명 정원·재접속을 확인하고 Supabase 계정 함수 응답은 테스트 데이터로 제공한다. 실제 계정 두 개와 macOS·Windows 실행본을 이용한 시연은 Unity 클라이언트 연결 후 검증한다. [로비 테스트](../../backend/tests/test_lobby.py)
+
+## 공부 좌석 상태
+
+서버는 로비 환영 메시지에 `study_activity_version: 1`을 보낸다. 이를 받은 Unity는 공부 좌석의 웹캠 판정이 확정되면 이동 메시지에 `study_activity`를 포함한다. 값은 `studying`, `phone`, `other`, `away`, `drowsy` 중 하나다. 카메라 영상, 점수, 화면 이미지는 전송하지 않는다. 좌석 위치와 상태는 같은 순번으로 전송한다. 측정 종료나 퇴석은 이 필드가 없는 다음 이동 메시지로 이전 상태를 해제한다.
+
+늦게 입장한 사용자는 첫 참가자 목록에서 현재 상태를 받는다. Unity는 해당 참가자가 같은 로비의 공부 의자에 있을 때만 자세와 소품을 표시한다. 구버전 서버에는 기존 이동 형식만 보내고 구버전 클라이언트는 새 상태를 생략한다. 운영 반영은 서버를 먼저 배포한 뒤 Unity 클라이언트를 업데이트한다.
