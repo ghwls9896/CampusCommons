@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using CampusCommons.GrandLibrary;
 using CampusCommons.TeamProgression;
+using CampusCommons.Webcam;
 using UnityEngine;
 
 namespace CampusCommons.Multiplayer
@@ -58,7 +59,7 @@ namespace CampusCommons.Multiplayer
             lastSampleTime = -1;
         }
 
-        public LobbyMove Sample()
+        public LobbyMove Sample(bool shareStudyActivity = false)
         {
             Vector3 position = local.transform.position;
             var planar = new Vector2(position.x, position.z);
@@ -73,10 +74,15 @@ namespace CampusCommons.Multiplayer
             lastSampleSpace = local.currentSpace;
             lastSampleTime = now;
             lastSamplePosition = planar;
-            return new LobbyMove {
-                x = position.x, y = position.y, z = position.z,
-                yaw = Mathf.Repeat(model.eulerAngles.y, 360f), motion = motion
-            };
+            string activity = shareStudyActivity && local.currentSpace == Portal.Space.Library
+                ? LobbyStudyWebcam.Instance?.StudyActivity : null;
+            LobbyMove sample = string.IsNullOrEmpty(activity) ? new LobbyMove() : new LobbyStudyMove { study_activity = activity };
+            sample.x = position.x;
+            sample.y = position.y;
+            sample.z = position.z;
+            sample.yaw = Mathf.Repeat(model.eulerAngles.y, 360f);
+            sample.motion = activity == null ? motion : "idle";
+            return sample;
         }
 
         public LobbyAppearance SampleAppearance() => localStyle?.Capture();
@@ -89,14 +95,14 @@ namespace CampusCommons.Multiplayer
                 space == Portal.Space.Quiz && Mathf.Abs(x - 200f) < 50f;
         }
 
-        bool IsSeated(LobbyMove pose)
+        Seat FindSeat(LobbyMove pose)
         {
-            if (pose.motion != "idle") return false;
+            if (pose.motion != "idle") return null;
             var anchor = new Vector3(pose.x, pose.y + .72f, pose.z); // Player.TrySit aligns here.
             foreach (var seat in seats)
                 if (seat && seat.gameObject.scene == local.gameObject.scene &&
-                    (seat.transform.position - anchor).sqrMagnitude < .0001f) return true;
-            return false;
+                    (seat.transform.position - anchor).sqrMagnitude < .0001f) return seat;
+            return null;
         }
 
         public int Apply(string selfId, LobbyPeer[] peers)
@@ -109,12 +115,13 @@ namespace CampusCommons.Multiplayer
                 // JsonUtility can turn JSON null into a pose object with default field values.
                 if (peer.pose == null || string.IsNullOrEmpty(peer.pose.motion) || !InSpace(peer.pose.x, local.currentSpace)) continue;
                 departed.Remove(peer.id);
+                var seat = FindSeat(peer.pose);
                 if (!remotes.TryGetValue(peer.id, out var remote))
                 {
-                    remote = new RemoteAvatar(model, avatarPrefab, peer, IsSeated(peer.pose));
+                    remote = new RemoteAvatar(model, avatarPrefab, peer, seat);
                     remotes.Add(peer.id, remote);
                 }
-                else remote.SetTarget(peer, IsSeated(peer.pose));
+                else remote.SetTarget(peer, seat);
             }
             foreach (var id in departed)
             {
@@ -159,6 +166,7 @@ namespace CampusCommons.Multiplayer
         sealed class RemoteAvatar
         {
             readonly Transform root;
+            readonly StudyAvatarPresentation study;
             readonly LibraryAvatarMotion animation;
             readonly Transform leftLeg, rightLeg, leftArm, rightArm;
             Vector3 target;
@@ -182,9 +190,11 @@ namespace CampusCommons.Multiplayer
 
             public Vector3 NameAnchor => head ? head.position + Vector3.up * .29f : root.position + Vector3.up * 1.89f;
 
-            public RemoteAvatar(Transform localVisual, GameObject prefab, LobbyPeer peer, bool sitting)
+            public RemoteAvatar(Transform localVisual, GameObject prefab, LobbyPeer peer, Seat seat)
             {
                 root = new GameObject("Lobby participant").transform;
+                study = root.gameObject.AddComponent<StudyAvatarPresentation>();
+                study.BindRemote(root);
                 if (prefab)
                 {
                     var avatar = Object.Instantiate(prefab, root, false);
@@ -205,7 +215,7 @@ namespace CampusCommons.Multiplayer
                     leftArm = root.Find("Left arm");
                     rightArm = root.Find("Right arm");
                 }
-                SetTarget(peer, sitting);
+                SetTarget(peer, seat);
                 root.SetPositionAndRotation(target, rotation);
             }
 
@@ -255,8 +265,9 @@ namespace CampusCommons.Multiplayer
                 }
             }
 
-            public void SetTarget(LobbyPeer peer, bool sitting)
+            public void SetTarget(LobbyPeer peer, Seat seat)
             {
+                bool sitting = seat;
                 Nickname = peer.nickname;
                 Level = peer.level;
                 target = new Vector3(peer.pose.x, peer.pose.y, peer.pose.z);
@@ -275,6 +286,7 @@ namespace CampusCommons.Multiplayer
                     backRewards = host.AddComponent<RemoteBackRewards>();
                 }
                 if (backRewards) backRewards.Apply(peer.back_rewards, sitting);
+                study.Present(seat && seat.GetComponentInParent<StudySeatGroup>() ? seat : null, peer.study_activity);
                 if (seated == sitting) return;
                 seated = sitting;
                 if (visual) visual.localPosition = standingOffset + (seated ? new Vector3(0f, -.24f, -.05f) : Vector3.zero);

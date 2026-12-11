@@ -90,6 +90,7 @@ class Move(BaseModel):
     z: Coordinate
     yaw: float = Field(ge=0, lt=360)
     motion: Literal['idle', 'walk', 'run']
+    study_activity: Literal['studying', 'phone', 'other', 'away', 'drowsy'] | None = None
 
 
 AppearanceIndex = Annotated[int, Field(ge=0, le=255)]
@@ -140,7 +141,9 @@ class Member:
 
     def public_state(self) -> dict:
         state = {'id': self.peer_id, 'nickname': self.account.nickname, 'level': self.account.level, 'slot': self.slot,
-                 'pose': self.pose.model_dump(exclude={'type'}) if self.pose else None}
+                 'pose': self.pose.model_dump(exclude={'type', 'study_activity'}) if self.pose else None}
+        if self.pose and self.pose.motion == 'idle' and self.pose.study_activity:
+            state['study_activity'] = self.pose.study_activity
         if self.appearance:
             state['appearance'] = self.appearance.model_dump(exclude={'type'})
         if self.back_rewards:
@@ -236,7 +239,7 @@ async def publish_roster(socket: WebSocket, room: Lobby, member: Member):
         if room.revision != last_revision:
             frame = {'type': 'snapshot', 'revision': room.revision, 'players': room.roster()}
             if last_revision is None:
-                frame.update(type='welcome', self_id=member.peer_id, appearance_version=1, back_rewards_version=1)
+                frame.update(type='welcome', self_id=member.peer_id, appearance_version=1, back_rewards_version=1, study_activity_version=1)
             last_revision = room.revision
             try:
                 async with asyncio.timeout(3):
