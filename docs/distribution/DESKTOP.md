@@ -14,13 +14,22 @@
 
 Windows 팀원은 [검토·실행 순서](WINDOWS_TEAM.md)를 먼저 확인하세요.
 
+## Unity 편집기에서 공부 인식 준비
+
+완성 게임을 전달받았다면 macOS에서는 `CampusCommons.app`, Windows에서는 배포 폴더 안의 `CampusCommons.exe`를 실행하세요. 해당 플랫폼의 배포본에는 Sunbox 캐릭터와 QEV 런타임이 들어 있습니다. 아래 절차는 팀원이 프로젝트를 Unity에서 직접 열어 볼 때 사용합니다.
+
+1. 병합 전 #108을 확인하려면 새 폴더에 `git clone --branch feat/cc-66-study-recognition https://github.com/ghwls9896/CampusCommons.git CampusCommons-study`로 받습니다. 병합 후에는 최신 `main`을 받습니다. Unity Hub에서 받은 폴더를 **6000.4.5f1**로 엽니다.
+2. 이 프로젝트의 **Package Manager → My Assets**에서 **Stylized Customizable Avatars FREE**를 Import합니다. 컴파일이 끝나면 **CampusCommons → Setup → Prepare Sunbox Avatar**를 누릅니다. 이미 이 프로젝트에서 Sunbox와 활동별 자세를 쓰고 있다면 기존 설정을 재사용합니다. 메뉴를 다시 실행해도 기존 프리팹과 컨트롤러를 유지합니다. [아바타 설정](../AVATAR_SETUP.md)
+3. Git과 Python 3.12를 준비한 뒤 저장소 루트에서 **Windows**는 `py -3.12 Tools/webcam/install_runtime.py`, **Apple Silicon Mac**은 `python3.12 Tools/webcam/install_runtime.py`를 실행합니다. 첫 설치는 인터넷을 사용하며 Mac에서는 화면·카메라 도구를 컴파일할 Xcode Command Line Tools도 필요합니다. 이미 이 버전의 개발용 QEV를 준비했다면 재사용할 수 있습니다. [런타임 설치 안내](../../Tools/webcam/README.md)
+4. `Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity`를 열고 Play → 로그인 → 로비 좌석 근처에서 **E**를 누릅니다. 요청되는 카메라 권한을 허용하고, macOS에서는 Unity의 화면 기록 권한도 허용합니다. **V**로 3인칭을 선택하고 휴대폰을 들면 머리 위 상태와 손 자세·소품을 함께 확인할 수 있습니다. 화면을 보면서 논문 창과 유튜브 창 사이를 전환하면 모니터 우측 상단에 판정이 표시됩니다. [판정 및 시간 집계](../study/RECORDS.md)
+
 ## 배포자 빌드
 
 각 운영체제에서 해당 배포본을 만듭니다. 빌드 PC만 Unity **6000.4.5f1** 및 해당 Standalone Build Support, [uv](https://docs.astral.sh/uv/getting-started/installation/), Git과 인터넷이 필요합니다. 게임에는 빌드 도구가 필요 없습니다.
 
 Mac 빌드 PC는 macOS 15 이상을 지원하는 Apple Swift 도구 모음이 필요합니다. 기존 에디터 개발용 QEV 설치는 `python3.12 Tools/webcam/install_runtime.py --app-only`로 앱과 캡처 도구를 갱신할 수 있습니다.
 
-1. 통합 소스를 받습니다. 빌드에 사용할 프로젝트에 Sunbox 원본, LibraryAvatar 프리팹, LibraryMovement 컨트롤러를 설치하고 Standalone의 CAMPUS_SUNBOX_AVATAR 심볼을 켭니다. [아바타 준비 절차](../AVATAR_SETUP.md)
+1. 빌드할 프로젝트에서 위의 Sunbox Import와 **Prepare Sunbox Avatar**를 마칩니다. 빌드 스크립트가 배포용 QEV 패키지를 준비합니다.
 2. `Assets/Account/Resources/AccountConnection.json`의 공개 계정 설정을 확인합니다. Gemini API 키는 서버에서 관리합니다.
 3. 해당 OS에서 실행합니다. Unity에서 이 프로젝트가 열려 있으면 먼저 저장하고 닫습니다.
 
