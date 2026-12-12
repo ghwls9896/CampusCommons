@@ -23,8 +23,10 @@ namespace CampusCommons.Quiz.Editor
         static Seat chair;
         static Canvas board;
         static Task signingIn;
+        static FixtureAccount account;
         sealed class FixtureAccount : IAccountTransport
         {
+            public bool paid;
             public Task<T> SendAsync<T>(string method, string path, object body, string token, CancellationToken ct) where T : class
             {
                 object value = null;
@@ -36,7 +38,10 @@ namespace CampusCommons.Quiz.Editor
                             }
                         } } };
                 if (typeof(T) == typeof(AccountProfile))
-                    value = new AccountProfile { user_id = "quiz-finale-demo", nickname = "퀴즈검사", level = 2 };
+                    value = new AccountProfile { user_id = "quiz-finale-demo", nickname = "퀴즈검사",
+                        level = paid ? 3 : 2, total_xp = paid ? 108 : 100, coins = paid ? 16 : 10 };
+                if (path == "/rest/v1/rpc/my_round_coins" && paid)
+                    value = JsonUtility.FromJson<T>("{\"user_id\":\"quiz-finale-demo\",\"coins_awarded\":6}");
                 return Task.FromResult((T)value);
             }
         }
@@ -82,7 +87,8 @@ namespace CampusCommons.Quiz.Editor
                 if (step == 0)
                 {
                     var gate = AccountGate.Instance;
-                    gate.Configure(new FixtureAccount());
+                    account = new FixtureAccount();
+                    gate.Configure(account);
                     signingIn = gate.LoginAsync("quiz@example.test", "fixture");
                     step++; return;
                 }
@@ -151,6 +157,7 @@ namespace CampusCommons.Quiz.Editor
                     } };
                     Array.Resize(ref results.results, 2);
                     results.results[1] = new QuizDuelResult { slot = 1, nickname = "상대", max_points = 10, earned_points = 4 };
+                    account.paid = true;
                     InstallSeatedOpponent();
                     Apply(results);
                     step++; changed = Time.time; return;
@@ -178,8 +185,11 @@ namespace CampusCommons.Quiz.Editor
                         return;
                     }
                     if (stage) return;
+                    var profile = AccountGate.Instance.Session.Profile;
+                    Check(profile.level == 3 && profile.total_xp == 108 && profile.coins == 16,
+                        "The confirmed result did not refresh the HUD profile before leaving the room");
                     var labels = board.GetComponentsInChildren<UnityEngine.UI.Text>().Select(t => t.text).ToArray();
-                    Check(labels.Any(t => t.Contains("경기 XP 61")) && labels.Any(t => t.StartsWith("계정 경험치 +8 XP · ") && t.Contains("코인")) &&
+                    Check(labels.Any(t => t.Contains("경기 XP 61")) && labels.Any(t => t.Contains("계정 경험치 +8 XP · 코인 +6")) &&
                         labels.Any(t => t.Contains("41.25%") && t.Contains("15.0초") && t.Contains("+11 XP")),
                         "The board should show precise per-question accuracy, time and XP");
                     Check(player.RequestRoomExit() && player.CancelRoomExit(), "Exit cancellation failed");

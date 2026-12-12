@@ -509,3 +509,27 @@ def test_finale_equipment_is_bound_to_seat_and_survives_other_player_leaving(gam
         assert game.state(1)['players'] == players
         assert game.leave(0).is_success
         assert game.state(1)['players'] == players
+
+
+def test_both_duel_uploads_accepted_while_all_ai_slots_are_busy(game):
+    from concurrent.futures import ThreadPoolExecutor
+    with game.open(), ThreadPoolExecutor(max_workers=6) as pool:
+        game.pair()
+        game.hold_generation.clear()
+        try:
+            external = [pool.submit(game.client.post, '/v1/quizzes?target_level=7',
+                                    headers={'X-Quiz-Token': 'unused', 'Content-Type': 'application/pdf'},
+                                    content=game.material) for _ in range(4)]
+            deadline = time.monotonic() + 3
+            while len(game.generated) < 4:
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+            uploads = [pool.submit(game.upload, n) for n in (0, 1)]
+            for upload in uploads:
+                assert upload.result(timeout=2).is_success
+            assert len(game.generated) == 4
+            assert game.state(1)['phase'] == 'generating'
+        finally:
+            game.hold_generation.set()
+        assert all(request.result(timeout=3).is_success for request in external)
+        assert game.wait('playing')['question'] and len(game.generated) == 6

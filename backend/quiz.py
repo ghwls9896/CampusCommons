@@ -1,10 +1,13 @@
 """PDF validation and the only module that talks to Gemini."""
+import asyncio
 import base64
 import copy
 import io
 import json
 import logging
 import re
+import time
+import unicodedata
 
 import httpx
 from typing import Annotated, Literal
@@ -289,6 +292,48 @@ source_page는 첨부된 PDF의 첫 장을1로 센 페이지 번호, source_quot
 """
 
 
+# Only accept plain visible text. Any painting, XObject, optional layer, unknown
+# operator or annotation keeps the entire selected PDF on the multimodal path.
+_TEXT_OPS = frozenset(b"BT ET Tf Tj TJ Tm Td TD T* TL Tc Tw Tz Ts Tr ' \" q Q cm g rg k".split())
+
+
+def duel_text_part(data: bytes, pages: int) -> dict | None:
+    if pages > 40 or len(data) > 4 * 1024 * 1024:
+        return None
+    deadline = time.monotonic() + 0.35
+    def check_operator(op, args, cm, tm):
+        if (op not in _TEXT_OPS or (op == b'Tr' and args != [0])
+                or time.monotonic() > deadline):
+            raise ValueError('use original PDF')
+
+    try:
+        reader, count = read_pdf(data)
+        if count != pages or reader.trailer['/Root'].get('/AcroForm'):
+            return None
+        texts = []
+        size = 0
+        for page in reader.pages:
+            if page.get('/Annots') or page.rotation or time.monotonic() > deadline:
+                return None
+            text = page.extract_text(visitor_operand_before=check_operator).strip()
+            if (len(text) < 24 or not any(c.isalpha() for c in text)
+                    or any((unicodedata.category(c) in ('Cc', 'Co', 'Cs') and c not in '\t\n\r')
+                           or c == '\ufffd' for c in text)):
+                return None
+            size += len(text.encode('utf-8'))
+            if size > 96_000:
+                return None
+            texts.append(text)
+        # Keep page boundaries explicit, including the original order of the selection.
+        material = json.dumps(texts, ensure_ascii=False)
+        if len(material.encode('utf-8')) >= len(data) or time.monotonic() > deadline:
+            return None
+        return {'text': '선택한 PDF의 페이지별 본문(JSON 배열, 첫 원소가 1쪽):\n' + material}
+    except Exception:
+        # A text-extraction failure must not reject a previously supported PDF.
+        return None
+
+
 async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
                         client: httpx.AsyncClient, target_level: int | None = None) -> dict:
     instructions = PROMPT
@@ -299,10 +344,13 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
                          f'이 학습 수준({band})을 기준으로 쉬운 확인 → 적용 → 비교·추론의 '
                          '3개 단계를 구성하세요. 과목별 전문용어의 희소성으로 난이도를 높이지 마세요. '
                          '각 단계 제한 시간은 15/30/60초이며 자료가 달라도 같은 인지 부담과 답의 길이를 유지하세요.')
+    material = await asyncio.to_thread(duel_text_part, data, pages) if target_level is not None else None
+    if material is None:
+        material = {'inlineData': {'mimeType': 'application/pdf', 'data': base64.b64encode(data).decode('ascii')}}
     body = {
         'systemInstruction': {'parts': [{'text': instructions}]},
         'contents': [{'role': 'user', 'parts': [
-            {'inlineData': {'mimeType': 'application/pdf', 'data': base64.b64encode(data).decode('ascii')}},
+            material,
             {'text': f'이 PDF는 총 {pages}페이지입니다. 레벨 1, 2, 3 문제를 각 하나씩 생성하세요.'},
         ]}],
         'generationConfig': {
@@ -310,6 +358,8 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
             'responseFormat': {'text': {'mimeType': 'APPLICATION_JSON', 'schema': Generation.model_json_schema()}},
         },
     }
+    if target_level is not None and model == 'gemini-3.5-flash-lite':
+        body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'minimal'}
     return validate_quiz(await request_gemini(body,api_key,model,client),pages)
 
 
@@ -326,7 +376,7 @@ async def request_gemini(body: dict,api_key: str,model: str,client: httpx.AsyncC
     if not re.fullmatch(r'[a-zA-Z0-9._-]+',model):
         raise QuizError('server_configuration','서버의 AI 모델 설정을 확인해 주세요.',503)
     if model.startswith('gemini-3'):
-        body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'low'}
+        body['generationConfig'].setdefault('thinkingConfig', {'thinkingLevel': 'low'})
     try:
         response = await client.post(
             f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',

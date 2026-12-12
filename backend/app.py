@@ -1,7 +1,8 @@
 """One worker: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1."""
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import hmac
 import os
 
@@ -20,12 +21,17 @@ from quiz import (QuizError, generate_quiz, grade_answers, pdf_page_count,
                   select_pdf_range, MAX_SELECTED_PAGES, GradingRequest, validate_grades)
 
 
+FREE_MODEL = 'gemini-3.5-flash-lite'
+MAX_DAILY_REQUESTS = 500
+QUOTA_ZONE = ZoneInfo('America/Los_Angeles')
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ''
     access_token: str = ''
-    model: str = 'gemini-3.5-flash-lite'
-    daily_limit: int = 30
+    model: str = FREE_MODEL
+    daily_limit: int = MAX_DAILY_REQUESTS
     max_pdf_bytes: int = 10 * 1024 * 1024
     upload_timeout: float = 30
     generation_timeout: float = 160
@@ -33,23 +39,25 @@ class Settings:
 
     @classmethod
     def from_env(cls):
+        limit = int(os.getenv('DAILY_GENERATION_LIMIT', str(MAX_DAILY_REQUESTS)))
         return cls(api_key=os.getenv('GEMINI_API_KEY', '').strip(),
                    access_token=os.getenv('QUIZ_ACCESS_TOKEN', '').strip(),
-                   model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite').strip(),
-                   daily_limit=max(1, int(os.getenv('DAILY_GENERATION_LIMIT', '30'))))
+                   model=os.getenv('GEMINI_MODEL', FREE_MODEL).strip(),
+                   daily_limit=max(0, min(MAX_DAILY_REQUESTS, limit)))
 
 
 def create_app(settings: Settings | None = None, generator=generate_quiz, grader=grade_answers,
                *, lobby_account_transport: httpx.AsyncBaseTransport | None = None,
                hosted_quiz: HostedQuiz | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None, lifespan=run_reward_delivery)
-    api.include_router(lobby_router(lobby_account_transport))
+    relay_only = os.getenv("RENDER_SERVICE_ID") == "srv-dc922knlot8c73f3negg"
+    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None, lifespan=None if relay_only else run_reward_delivery)
+    if not relay_only:
+        api.include_router(lobby_router(lobby_account_transport))
+        api.include_router(liar_router(lobby_account_transport))
     worker = asyncio.Semaphore(4)
     budget_day = ''
     used = 0
-
-    api.include_router(liar_router(lobby_account_transport))
 
     @api.exception_handler(QuizError)
     async def quiz_error(_request, exc):
@@ -59,7 +67,13 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
     @api.get('/healthz')
     async def health():
         gateway = getattr(api.state, 'reward_gateway', None)
-        return {'status': 'ok', **({'reward_gateway': gateway} if gateway else {})}
+        status = {'status': 'ok'}
+        if gateway:
+            status['reward_gateway'] = gateway
+        if relay_only or isinstance(hosted_quiz, OregonQuiz):
+            status['quiz'] = {'daily_limit': settings.daily_limit, 'reset_zone': QUOTA_ZONE.key,
+                              'role': 'generator' if relay_only else 'gateway', 'model': settings.model}
+        return status
 
     def authorize(request: Request, content_type: str):
         if (not hosted_quiz and not settings.api_key) or not settings.access_token:
@@ -73,11 +87,17 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
 
     def use_budget():
         nonlocal budget_day, used
-        day = datetime.now(timezone.utc).date().isoformat()
+        if settings.model != FREE_MODEL:
+            raise QuizError('server_configuration', '무료 출제 모델 설정을 확인해 주세요.', 503)
+        # The gateway uses the persistent reservation at the actual handoff.
+        # A denied minute slot must not consume its local daily allowance.
+        if isinstance(hosted_quiz, OregonQuiz) and settings.daily_limit == MAX_DAILY_REQUESTS:
+            return
+        day = datetime.now(QUOTA_ZONE).date()
         if budget_day != day:
             budget_day, used = day, 0
         if used >= settings.daily_limit:
-            raise QuizError('daily_limit', '오늘 서버의 AI 사용 한도에 도달했습니다. 다음 날 다시 이용해 주세요.', 429)
+            raise QuizError('daily_limit', '오늘의 AI 요청 한도에 도달했습니다. 미국 태평양 시간 자정에 초기화됩니다.', 429)
         used += 1
 
     async def read_body(request: Request, limit: int):
@@ -164,7 +184,6 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
         finally:
             worker.release()
 
-    relay_only = os.getenv("RENDER_SERVICE_ID") == "srv-dc922knlot8c73f3negg"
     api.include_router(escape_router(settings, lobby_account_transport, hosted_quiz, use_budget, read_body, worker, authorize, relay_only))
     if not relay_only:
         api.include_router(duel_router(settings, lobby_account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz))
