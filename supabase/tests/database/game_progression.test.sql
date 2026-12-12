@@ -33,6 +33,15 @@ BEGIN
  ASSERT public.game_reward(u,'escape','dark1',10,'dark',false)->>'awarded_xp'='30';
  ASSERT public.game_reward(u,'escape','dark2',0,'hard',true)->>'awarded_xp'='0';
  BEGIN PERFORM public.game_reward(u,'quiz','invalid',101,'1',true); RAISE EXCEPTION 'unbounded score'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ -- A confirmed duel updates level, balance and receipt together, including on retry.
+ UPDATE public.player_progress SET total_xp=100,level=2,coins=10 WHERE user_id=u;
+ FOR i IN 1..2 LOOP
+  r:=public.game_reward(u,'quiz','hud-round',61,'7',true);
+  ASSERT r->>'awarded_xp'='8' AND r->>'awarded_coins'='6';
+  ASSERT (r->>'already_awarded')::boolean=(i=2);
+  r:=public.account_read(u);
+  ASSERT r->>'level'='3' AND r->>'total_xp'='108' AND r->>'coins'='16';
+ END LOOP;
  UPDATE public.player_progress SET total_xp=4195,level=14 WHERE user_id=u;
  ASSERT public.game_reward(u,'liar','last',1,'',true)->>'awarded_xp'='5';
  ASSERT public.game_reward(u,'liar','next',1,'',true)->>'awarded_xp'='0';

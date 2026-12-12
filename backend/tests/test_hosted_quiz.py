@@ -137,3 +137,22 @@ def test_hosted_grade_rechecks_points_against_saved_rubric():
     with pytest.raises(QuizError) as caught:
         asyncio.run(run())
     assert caught.value.code == 'invalid_grading'
+
+
+@pytest.mark.parametrize("status,limit,code", [
+    (429, "minute", "busy"), (429, "day", "daily_limit"), (503, "", "budget_unavailable")
+])
+def test_denied_budget_never_reaches_gemini(monkeypatch, status, limit, code):
+    from hosted_quiz import OregonQuiz
+    monkeypatch.setenv("QUIZ_WORKER_TOKEN", "fixture")
+    def deny(request):
+        assert request.url.path == "/reserve" and request.content == b""
+        return httpx.Response(status, headers={"X-Quiz-Limit": limit})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(deny)) as client:
+            await OregonQuiz("fixture").generate(pdf(), 3, client, 7)
+
+    with pytest.raises(QuizError) as error:
+        asyncio.run(run())
+    assert error.value.code == code

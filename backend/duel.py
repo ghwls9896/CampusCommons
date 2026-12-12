@@ -437,6 +437,7 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
     table = Duel(settings, generator, grader, use_budget, worker, hosted_quiz)
     router = APIRouter(prefix='/v1/duel')
     no_store = {'Cache-Control': 'no-store'}
+    pdf_parser = asyncio.Semaphore(1)
 
     async def verified_account(request):
         try:
@@ -482,12 +483,12 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
         table.pending_uploads += 1
         sheet.uploading = True
         try:
-            # At most two seated upload handlers can wait. Serialize PDF parsing and model
-            # work with the legacy quiz API on the same single-worker free instance.
-            async with worker:
+            # Receive both private uploads even while all four AI calls are occupied.
+            # Parse at most one duel PDF at a time on the free instance.
+            data = await read_body(request, settings.max_pdf_bytes)
+            async with pdf_parser:
                 table.identify(request)
                 table.round.check_id(round_id)
-                data = await read_body(request, settings.max_pdf_bytes)
                 selected, _, first, last = await asyncio.to_thread(select_pdf_range, data, start_page, end_page)
             if len(selected) > settings.max_pdf_bytes:
                 raise QuizError('file_too_large', '선택한 PDF 범위 용량이 제한을 초과했습니다.', 413)

@@ -21,6 +21,7 @@
     "Assets/TextMesh Pro/",
     "Assets/Webcam/Runtime/StudyRecordService.cs",
     "Tools/liar_game/modal_gemma.py",
+    "render.yaml",
     "backend/.env.example",
     "backend/app.py",
     "backend/conftest.py",
@@ -61,7 +62,8 @@
   "shared_files": [
     "Assets/GrandLibrary/Scripts/Player.cs",
     "Assets/LiarGame/Resources/LiarGame/MafiaSession.prefab",
-    "backend/app.py"
+    "backend/app.py",
+    "render.yaml"
   ],
   "depends_on": [
     "#82",
@@ -78,6 +80,7 @@
     "통합 커밋에 교체 대상 PR 헤드가 포함되는지 확인",
     "Unity 6000.4.5f1 Sunbox 퀴즈·로비·상점 Play Mode 및 macOS 빌드",
     "전체 백엔드 테스트와 팀 PR 검사",
+    "미국 태평양 시간 일별 500회, 60초당 15회, PDF 출제 최적화 및 계정 보상 정산 확인",
     "두 계정으로 공부 좌석 상태·소품과 계정 상점 이펙트의 동시 표시, 늦은 입장·장착 해제·퇴석 검증"
   ]
 }

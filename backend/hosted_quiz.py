@@ -125,7 +125,9 @@ class OregonQuiz(HostedQuiz):
         except httpx.RequestError as exc:
             raise QuizError('budget_unavailable', '무료 한도를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.', 503) from exc
         if reserved.status_code == 429:
-            raise QuizError('daily_limit', '오늘의 AI 요청 30회를 사용했습니다. 한국 시간 오전 9시에 초기화됩니다.', 429)
+            if reserved.headers.get('X-Quiz-Limit') == 'minute':
+                raise QuizError('busy', '분당 요청 한도에 도달했습니다. 1분 후 다시 시도해 주세요.', 429)
+            raise QuizError('daily_limit', '오늘의 AI 요청 한도에 도달했습니다. 미국 태평양 시간 자정에 초기화됩니다.', 429)
         if reserved.status_code != 204:
             raise QuizError('budget_unavailable', '무료 한도를 확인할 수 없습니다. 관리자에게 알려 주세요.', 503)
         return await super()._post(client, path, **kwargs)
