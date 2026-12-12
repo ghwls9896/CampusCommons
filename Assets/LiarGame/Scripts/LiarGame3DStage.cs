@@ -10,7 +10,7 @@ namespace CampusCommons.LiarGame
     /// Isolated 3D stage for six NPCs. Substitute prefab slots for real models.
     /// Runs only in Play mode; no shared scene or Player changes.
     /// </summary>
-    public sealed class LiarGame3DStage : MonoBehaviour
+    public sealed partial class LiarGame3DStage : MonoBehaviour
     {
         internal const float PanelWidth = .38f;
         private const float DefaultCameraDistance = 14.5f;
@@ -60,13 +60,13 @@ namespace CampusCommons.LiarGame
         };
 
         private readonly Transform[] roots = new Transform[6];
+        private readonly Vector3[] headAnchors = new Vector3[6];
         private readonly Transform[] chairs = new Transform[6];
         private readonly NpcPlacement[] resolvedPlacements = new NpcPlacement[6];
         private Transform selectionMarker;
         private Renderer selectionRenderer;
         private readonly List<Material> generatedMaterials = new List<Material>();
         private Camera stageCamera;
-        private bool holdingRevealCamera;
         private Transform stageRoot;
         private Transform[] roomSeats;
         private bool InRoom => roomSeats != null;
@@ -159,7 +159,7 @@ namespace CampusCommons.LiarGame
 
         private void FrameCamera()
         {
-            if (!stageCamera || holdingRevealCamera) return;
+            if (!stageCamera || InPortrait) return;
             float aspect = stageCamera.aspect;
             if (aspect <= 0 || Mathf.Approximately(aspect, previousCameraAspect)) return;
             previousCameraAspect = aspect;
@@ -205,7 +205,7 @@ namespace CampusCommons.LiarGame
                 model.transform.localRotation = Quaternion.Euler(0, prefabYaw, 0);
                 PrepareChairPose(model);
                 if (InRoom) ApplyRoomTint(model);
-                modelHasHitBox = FitNpcModel(model, root);
+                modelHasHitBox = FitNpcModel(model, root, out headAnchors[index]);
             }
             else
             {
@@ -229,6 +229,7 @@ namespace CampusCommons.LiarGame
 
             if (!modelHasHitBox)
             {
+                headAnchors[index] = Vector3.up * 2.88f;
                 var trigger = root.gameObject.AddComponent<CapsuleCollider>();
                 trigger.center = new Vector3(0, 1.40f, 0);
                 trigger.height = 3.0f;
@@ -362,8 +363,10 @@ namespace CampusCommons.LiarGame
             animator.Update(0);
         }
 
-        private bool FitNpcModel(GameObject model, Transform root)
+        private bool FitNpcModel(GameObject model, Transform root, out Vector3 headAnchor)
         {
+            headAnchor = Vector3.zero;
+            var points = new List<Vector3>();
             Bounds? combined = null;
             var pose = new Mesh();
             foreach (var renderer in model.GetComponentsInChildren<Renderer>())
@@ -376,7 +379,11 @@ namespace CampusCommons.LiarGame
                     if (vertices.Length == 0) continue;
                     var bounds = combined ?? new Bounds(skin.transform.TransformPoint(vertices[0]), Vector3.zero);
                     foreach (Vector3 vertex in vertices)
-                        bounds.Encapsulate(skin.transform.TransformPoint(vertex));
+                    {
+                        var world = skin.transform.TransformPoint(vertex);
+                        points.Add(world);
+                        bounds.Encapsulate(world);
+                    }
                     combined = bounds;
                 }
                 else if (renderer is MeshRenderer)
@@ -397,6 +404,21 @@ namespace CampusCommons.LiarGame
             Vector3 groundCenter = new Vector3(modelBounds.center.x, modelBounds.min.y, modelBounds.center.z);
             model.transform.localScale *= scale;
             model.transform.position -= (groundCenter - root.position) * scale;
+
+            // A seated character can lean past the seat centre. Locate the crown once
+            // from the upper part of its posed mesh, then project the local point each frame.
+            Bounds? crown = null;
+            float cutoff = modelBounds.max.y - size.y * .22f;
+            foreach (var point in points)
+            {
+                if (point.y < cutoff) continue;
+                Bounds top = crown ?? new Bounds(point, Vector3.zero);
+                top.Encapsulate(point);
+                crown = top;
+            }
+            Vector3 head = crown?.center ?? modelBounds.center;
+            head.y = modelBounds.max.y;
+            headAnchor = root.InverseTransformVector((head - groundCenter) * scale);
 
             size *= scale;
             var hitBox = root.gameObject.AddComponent<BoxCollider>();
@@ -443,117 +465,12 @@ namespace CampusCommons.LiarGame
             FrameCamera();
         }
 
-        internal readonly struct RevealTarget
-        {
-            internal readonly Vector3 Focus;
-            internal readonly Vector3 Front;
-            internal readonly Vector3 Up;
-            internal readonly Bounds Body;
-
-            internal RevealTarget(Vector3 focus, Vector3 front, Vector3 up, Bounds body)
-            {
-                Focus = focus;
-                Front = front;
-                Up = up;
-                Body = body;
-            }
-        }
-
-        internal bool TryGetRevealTarget(int index, out Camera camera, out RevealTarget target)
-        {
-            camera = stageCamera;
-            target = default;
-            if (!camera || !camera.isActiveAndEnabled || index < 0 || index >= roots.Length || !roots[index])
-                return false;
-
-            Transform npc = roots[index];
-            Transform model = npc.Find("Character Model") ?? npc;
-            NpcPlacement placement = resolvedPlacements[index];
-            Bounds? combined = null;
-            foreach (var renderer in model.GetComponentsInChildren<Renderer>())
-            {
-                if (!renderer.enabled || renderer.bounds.size.y < .025f) continue;
-                Bounds bounds = combined ?? renderer.bounds;
-                bounds.Encapsulate(renderer.bounds);
-                combined = bounds;
-            }
-            if (!combined.HasValue) return false;
-            Bounds body = combined.Value;
-
-            Transform face = null;
-            if (!string.IsNullOrWhiteSpace(placement.faceTargetPath))
-                face = model.Find(placement.faceTargetPath.Trim());
-            if (!face)
-            {
-                foreach (Transform child in model.GetComponentsInChildren<Transform>(true))
-                {
-                    if (child.name != "FaceTarget") continue;
-                    face = child;
-                    break;
-                }
-            }
-            Vector3 focus = face ? face.position : new Vector3(body.center.x,
-                Mathf.Lerp(body.min.y, body.max.y, InRoom ? .86f : .64f), body.center.z);
-            focus += npc.TransformVector(placement.faceOffset);
-
-            Vector3 up = stageRoot.up;
-            Vector3 front = Vector3.ProjectOnPlane(-npc.forward, up).normalized;
-            if (front.sqrMagnitude < .01f) front = -stageRoot.forward;
-            front = Quaternion.AngleAxis(placement.faceYaw, up) * front;
-            target = new RevealTarget(focus, front, up, body);
-            return true;
-        }
-
-        internal void SetRevealCameraControl(bool enabled) => holdingRevealCamera = enabled;
-
-        internal bool IsRevealPathClear(Vector3 from, Vector3 to, float radius)
-        {
-            Vector3 delta = to - from;
-            float distance = delta.magnitude;
-            var ray = new Ray(from, distance > .001f ? delta / distance : Vector3.forward);
-            foreach (Transform npc in roots)
-            {
-                if (!npc || !npc.TryGetComponent<Collider>(out var collider)) continue;
-                Bounds safetyBounds = collider.bounds;
-                safetyBounds.Expand(radius * 2);
-                if (safetyBounds.Contains(to) || (distance > .001f
-                    && safetyBounds.IntersectRay(ray, out float hit) && hit <= distance))
-                    return false;
-            }
-
-            return !Physics.CheckSphere(to, radius, ~0, QueryTriggerInteraction.Ignore)
-                && (distance <= .001f || !Physics.SphereCast(ray, radius, distance, ~0, QueryTriggerInteraction.Ignore));
-        }
-
-        internal bool IsRevealViewClear(Vector3 position, Vector3 focus, int targetIndex)
-        {
-            Vector3 delta = focus - position;
-            float length = delta.magnitude;
-            var ray = new Ray(position, delta.normalized);
-            for (int index = 0; index < roots.Length; index++)
-            {
-                if (index == targetIndex || !roots[index]
-                    || !roots[index].TryGetComponent<Collider>(out var collider)) continue;
-                if (collider.bounds.IntersectRay(ray, out float distance) && distance < length)
-                    return false;
-            }
-            if (!InRoom) return !Physics.Linecast(position, focus, ~0, QueryTriggerInteraction.Ignore);
-
-            // The existing chair's box surrounds the seat and can overlap its occupant's face.
-            Transform chair = roomSeats[targetIndex] ? roomSeats[targetIndex].parent : null;
-            foreach (var hit in Physics.RaycastAll(ray, length, ~0, QueryTriggerInteraction.Ignore))
-            {
-                if (!chair || !hit.collider.transform.IsChildOf(chair)) return false;
-            }
-            return true;
-        }
-
         internal Vector2 GetSpeechAnchor(int speaker)
         {
             if (!stageCamera || speaker < 0 || speaker >= roots.Length || !roots[speaker])
                 return new Vector2(.5f, .65f);
 
-            Vector3 position = roots[speaker].position + Vector3.up * (resolvedPlacements[speaker].speechHeight * CinematicScale);
+            Vector3 position = roots[speaker].TransformPoint(headAnchors[speaker]);
             Vector3 viewport = stageCamera.WorldToViewportPoint(position);
             return viewport.z > 0 ? new Vector2(viewport.x, viewport.y) : new Vector2(.5f, .65f);
         }
@@ -593,7 +510,7 @@ namespace CampusCommons.LiarGame
         {
             if (!initialized) return;
             for (int index = 0; index < roots.Length; index++)
-                ApplyPlacement(index);
+                if (index != portraitIndex) ApplyPlacement(index);
             FrameCamera();
             if (selectedNpc >= 0) PositionSelectionMarker();
         }

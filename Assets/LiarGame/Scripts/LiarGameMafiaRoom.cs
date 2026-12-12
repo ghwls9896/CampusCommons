@@ -23,6 +23,10 @@ namespace CampusCommons.LiarGame
         private int hostSeat, ownSeat;
         private int[] seatLevels;
         private Player player;
+        private LiarGameBackend reservation;
+        private string reservedFor;
+        private bool entered;
+        private float reservedAt;
         private LiarGameScreen sessionPrefab;
         private LiarGameScreen session;
         private Transform sessionParent;
@@ -55,6 +59,7 @@ namespace CampusCommons.LiarGame
                 enabled = false;
                 return;
             }
+            reservation = gameObject.AddComponent<LiarGameBackend>();
             npcSeats = chairs.Take(6).Select(seat => seat.transform).ToArray();
             foreach (var anchor in npcSeats) anchor.GetComponent<Seat>().enabled = false;
             avatarPrefab = Resources.Load<GameObject>("TeamAvatar/LibraryAvatar");
@@ -83,7 +88,19 @@ namespace CampusCommons.LiarGame
                 return;
             }
 
-            if (!WorldReady) return;
+            if (!WorldReady) { entered = false; return; }
+            if (!player) player = FindAnyObjectByType<Player>();
+            if (!player || player.currentSpace != Portal.Space.Mafia) { entered = false; return; }
+            if (!entered || (reservedFor != null && Time.unscaledTime - reservedAt >= 60))
+            {
+                entered = true;
+                var user = AccountGate.Instance.Session.UserId;
+                reservedFor = null;
+                reservation.OpenRoom(room => {
+                    reservedFor = user;
+                    reservedAt = Time.unscaledTime;
+                }, _ => {});
+            }
             for (int i = 6; i < chairs.Length; i++)
             {
                 var seat = chairs[i];
@@ -112,10 +129,14 @@ namespace CampusCommons.LiarGame
             session.GetComponent<LiarGame3DStage>().UseRoomSeats(npcSeats);
             var backend = session.GetComponent<LiarGameBackend>();
             backend.PhysicalSeat = Array.IndexOf(chairs, occupied) + 1;
+            backend.LocalStyle = new LobbyAvatarStyle(player.transform.Find("Student character"));
             backend.SeatsChanged += ApplySeating;
             sessionParent.gameObject.SetActive(true);
             roomCamera = session.GetComponentInChildren<Camera>();
-            session.BindSeatExit(CloseGame);
+            string preview = reservedFor == AccountGate.Instance.Session.UserId &&
+                Time.unscaledTime - reservedAt < 60 ? reservation.Code : null;
+            session.BindSeatExit(CloseGame, preview);
+            reservedFor = null;
         }
 
         private void ApplySeating(LiarGameBackend.SeatMap map)
@@ -132,13 +153,21 @@ namespace CampusCommons.LiarGame
                     guests[i].Remove();
                     guests[i] = null;
                 }
-                if (!remote || guests[i] != null) continue;
+                if (!remote) continue;
                 var seat = chairs[i + 6];
                 Vector3 position = seat.transform.position - Vector3.up * .72f;
-                var peer = new LobbyPeer { nickname = name, pose = new LobbyMove {
-                    x = position.x, y = position.y, z = position.z, yaw = seat.transform.eulerAngles.y, motion = "idle"
-                }};
-                guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, seat);
+                var look = map.looks?.Length == 4 ? map.looks[i] : null;
+                var peer = new LobbyPeer {
+                    nickname = name, level = map.levels?.Length == 4 ? map.levels[i] : 0,
+                    appearance = look?.appearance, back_rewards = look?.back_rewards ?? 0,
+                    shop_fx_mask = look?.shop_fx_mask ?? 0,
+                    pose = new LobbyMove {
+                        x = position.x, y = position.y, z = position.z, yaw = seat.transform.eulerAngles.y, motion = "idle"
+                    }
+                };
+                if (guests[i] == null)
+                    guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, seat);
+                else guests[i].SetTarget(peer, seat);
             }
             ownSeat = map.own_seat;
             seatLevels = map.levels;
@@ -149,6 +178,7 @@ namespace CampusCommons.LiarGame
         internal bool DrawNameplates(Action<Vector2, string, int> draw)
         {
             if (!session || !player || !roomCamera) return false;
+            if (session.InPortrait) return true;
             for (int i = 0; i < seatNames.Length; i++)
             {
                 if (string.IsNullOrEmpty(seatNames[i])) continue;
@@ -222,6 +252,7 @@ namespace CampusCommons.LiarGame
             }
             occupied = null;
             player = null;
+            entered = false;
         }
     }
 }

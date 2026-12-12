@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
+using CampusCommons.Multiplayer;
 
 namespace CampusCommons.LiarGame
 {
@@ -32,14 +33,13 @@ namespace CampusCommons.LiarGame
         }
 
         [Serializable]
-        public class StartResponse
+        public class StartResponse : NextResponse
         {
             public string[] names;
             public string code, session_id;
             public bool guest, waiting;
             public string round_id;
-            public int progress;
-            public NpcMessage[] lines;
+            public NpcMessage[] previous_lines;
             public int total_turns;
         }
 
@@ -54,16 +54,17 @@ namespace CampusCommons.LiarGame
         [Serializable]
         public class NextResponse
         {
-            public bool done;
-            public string chat;
-            public int progress;
+            public bool done, preparing;
+            public string chat, extra;
+            public int progress, turn, remaining_ms, chat_revision;
+            public NpcMessage[] lines;
+            public VoteResponse result;
         }
 
         [Serializable]
         public class VoteResponse
         {
-            public int[] counts;
-            public bool correct, late;
+            public bool correct, timed_out;
             public int chosen, account_xp;
             public string reward_status;
             public string chosen_name;
@@ -83,8 +84,8 @@ namespace CampusCommons.LiarGame
             public string first_concept;
             public string second_concept;
         }
-        [Serializable] private class TurnBody { public string session_id; public string round_id; public int progress; }
-        [Serializable] private class VoteBody { public string session_id; public string round_id; public int candidate; }
+        [Serializable] private class TurnBody { public string session_id; public string round_id; public int progress, turn; }
+        [Serializable] private class VoteBody { public string session_id; public string round_id; public int candidate, turn; }
         [Serializable] private class ErrorBody { public string detail; }
 
         public void UploadPdf(string filePath, Action<UploadResponse> onSuccess, Action<string> onError, int first = 0, int last = 0)
@@ -110,12 +111,14 @@ namespace CampusCommons.LiarGame
 
         [Serializable] private class SessionRequest { public string session_id; }
 
+        internal int Turn { get; set; } = 1;
+        internal LobbyAvatarStyle LocalStyle { get; set; }
         internal int PhysicalSeat { get; set; }
         private string SeatQuery => PhysicalSeat >= 7 && PhysicalSeat <= 10 ? "?seat=" + PhysicalSeat : "";
 
         public void OpenRoom(Action<StartResponse> success, Action<string> failure)
         {
-            StartCoroutine(PostJson("/api/room" + SeatQuery, "{}", json => {
+            StartCoroutine(PostJson("/api/team-room" + SeatQuery, "{}", json => {
                 var room = JsonUtility.FromJson<StartResponse>(json);
                 if (string.IsNullOrEmpty(room?.session_id) || string.IsNullOrEmpty(room.code))
                 {
@@ -130,7 +133,20 @@ namespace CampusCommons.LiarGame
             }, failure));
         }
 
-        [Serializable] internal class SeatMap { public int own_seat, host_seat; public string[] names; public int[] levels; }
+        [Serializable] internal class SeatLook
+        {
+            public LobbyAppearance appearance;
+            public int back_rewards, shop_fx_mask;
+        }
+
+        [Serializable] internal class SeatMap
+        {
+            public int own_seat, host_seat;
+            public string[] names;
+            public int[] levels;
+            public SeatLook[] looks;
+        }
+        [Serializable] private class AppearanceUpdate { public string session_id; public LobbyAppearance appearance; }
         [Serializable] private class SeatVisit { public string session_id, visit; }
         private readonly string visitId = Guid.NewGuid().ToString("N");
         internal event Action<SeatMap> SeatsChanged;
@@ -143,7 +159,9 @@ namespace CampusCommons.LiarGame
             readingSeats = true;
             nextSeatRead = Time.unscaledTime + 2;
             string sid = SessionId;
-            var body = JsonUtility.ToJson(new SeatVisit { session_id = sid });
+            var look = LocalStyle?.Capture();
+            var body = look == null ? JsonUtility.ToJson(new SessionRequest { session_id = sid })
+                : JsonUtility.ToJson(new AppearanceUpdate { session_id = sid, appearance = look });
             StartCoroutine(PostJson("/api/seats", body, json => {
                 readingSeats = false;
                 var map = JsonUtility.FromJson<SeatMap>(json);
@@ -160,25 +178,33 @@ namespace CampusCommons.LiarGame
             gate.StartCoroutine(PostJson("/api/leave-seat", json, _ => {}, _ => {}, 5, gate.destroyCancellationToken));
         }
 
-        [Serializable] private class Invitation { public string code, visit; }
+        [Serializable] private class Invitation { public string code, visit; public bool team = true; }
         public void Join(string code, Action<StartResponse> onSuccess, Action<string> onError)
         {
             StartCoroutine(PostJson("/api/join" + SeatQuery, JsonUtility.ToJson(new Invitation { code = code.Trim(), visit = visitId }),
                 json => Accept(json, onSuccess, onError), onError));
         }
 
-        [Serializable] private class Message { public string session_id, round_id, text; }
+        [Serializable] private class Message { public string session_id, round_id, text; public int turn; }
         public void Chat(string text, Action<NextResponse> success, Action<string> failure)
         {
             StartCoroutine(PostJson("/api/chat", JsonUtility.ToJson(new Message {
-                session_id = SessionId, round_id = roundId, text = text
+                session_id = SessionId, round_id = roundId, turn = Turn, text = text
             }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
         }
 
         public void Poll(Action<NextResponse> success, Action<string> failure)
         {
             StartCoroutine(PostJson("/api/state", JsonUtility.ToJson(new TurnBody {
-                session_id = SessionId, round_id = roundId
+                session_id = SessionId, round_id = roundId, turn = Turn
+            }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
+        }
+
+        public void Again(Action<NextResponse> success, Action<string> failure)
+        {
+            if (!EnsureRound(failure) || Guest) return;
+            StartCoroutine(PostJson("/api/again", JsonUtility.ToJson(new TurnBody {
+                session_id = SessionId, round_id = roundId, turn = Turn
             }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
         }
 
@@ -188,6 +214,7 @@ namespace CampusCommons.LiarGame
                 if (response != null && response.waiting && !string.IsNullOrEmpty(response.session_id)
                     && !string.IsNullOrEmpty(response.code))
                 {
+                    if (SessionId != response.session_id) nextSeatRead = 0;
                     SessionId = response.session_id;
                     Code = response.code;
                     Guest = response.guest;
@@ -204,14 +231,18 @@ namespace CampusCommons.LiarGame
                 for (int index = 0; index < response.lines.Length; index++)
                 {
                     var line = response.lines[index];
-                    if (line == null || line.speaker != index || line.round != 1
+                    if (line == null || line.speaker != index || line.round != response.turn
                         || string.IsNullOrWhiteSpace(line.text) || string.IsNullOrWhiteSpace(response.names[index]))
                     {
                         onError?.Invoke("참가자 또는 발언 순서가 올바르지 않습니다.");
                         return;
                     }
                 }
-                if (!string.IsNullOrEmpty(response.session_id)) SessionId = response.session_id;
+                if (!string.IsNullOrEmpty(response.session_id) && SessionId != response.session_id)
+                {
+                    nextSeatRead = 0;
+                    SessionId = response.session_id;
+                }
                 Code = response.code;
                 Guest = response.guest;
                 roundId = response.round_id;
@@ -223,7 +254,7 @@ namespace CampusCommons.LiarGame
             if (!EnsureRound(onError)) return;
             StartCoroutine(PostJson("/api/next", JsonUtility.ToJson(new TurnBody
             {
-                session_id = SessionId, round_id = roundId, progress = progress
+                session_id = SessionId, round_id = roundId, turn = Turn, progress = progress
             }), json =>
             {
                 var response = JsonUtility.FromJson<NextResponse>(json);
@@ -241,11 +272,11 @@ namespace CampusCommons.LiarGame
             if (!EnsureRound(onError)) return;
             StartCoroutine(PostJson("/api/vote", JsonUtility.ToJson(new VoteBody
             {
-                session_id = SessionId, round_id = roundId, candidate = candidate
+                session_id = SessionId, round_id = roundId, turn = Turn, candidate = candidate
             }), json =>
             {
                 var response = JsonUtility.FromJson<VoteResponse>(json);
-                if (response == null || response.chosen < 0 || response.chosen >= 6 || response.liar < 0 || response.liar >= 6
+                if (response == null || (!response.timed_out && response.chosen < 0) || response.chosen >= 6 || response.liar < 0 || response.liar >= 6
                     || string.IsNullOrWhiteSpace(response.liar_name) || string.IsNullOrWhiteSpace(response.chosen_name)
                     || string.IsNullOrWhiteSpace(response.concept) || string.IsNullOrWhiteSpace(response.liar_concept)
                     || string.IsNullOrWhiteSpace(response.common_explanation)

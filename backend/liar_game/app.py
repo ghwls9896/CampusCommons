@@ -94,6 +94,8 @@ class Round:
     comparison: dict
     progress: int = 1
     chosen: int | None = None
+    sources: tuple[str, str] = ('', '')
+    answer_pattern: re.Pattern | None = None
 
 
 @dataclass
@@ -742,14 +744,23 @@ def dialogue_prompt(keys, tasks, sources, *, candidates=None, feedback=None):
 요청된 키와 문자열만 있는 JSON 객체를 반환해.{examples}{retry}"""
 
 
-def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, answer_pattern):
+class ExtraCancelled(Exception):
+    """The team has already finished while the previous model call was in flight."""
+
+
+def clue_key(text):
+    return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', text).casefold())
+
+
+def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, answer_pattern, *, previous=(), stop=None):
     clue_keys = tuple(str(number) for number in range(1, len(NAMES) + 1))
     tasks = {
         key: f"{'B' if index == liar else 'A'}에 배정된 개념의 사실을 말해. {PERSONAS[index]}"
         for index, key in enumerate(clue_keys)
     }
-    tasks.update(COMPARISON_TASKS)
-    if all("풀이표에서 직접 읽은 값:" in source for source in (source_a, source_b)):
+    if not previous:
+        tasks.update(COMPARISON_TASKS)
+    if not previous and all("풀이표에서 직접 읽은 값:" in source for source in (source_a, source_b)):
         tasks["common_explanation"] = "A의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["liar_explanation"] = "B의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["difference"] = "양쪽 풀이 예의 중간 수열 값이나 위치를 실제 숫자로 대조해. 알고리즘 일반론은 추측하지 마."
@@ -765,7 +776,7 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             # The first row is often identical for both algorithms. Give each NPC
             # one position in a subsequent row so its clue can distinguish the two traces.
             row = rows[1 + index % (len(rows) - 1)]
-            position = index % 3
+            position = (index + int(bool(previous))) % 3
             label = ("첫", "둘째", "끝")[position]
             table_clues[key] = f"{row[0]}번째 수열의 {label} 값은 {row[position + 1]}이다."
             tasks[key] += f" 확인할 표의 사실은 ‘{table_clues[key]}’야."
@@ -786,6 +797,8 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
     isolated = config[2] == "gemma-4-E4B-it"
 
     def ask(keys, *, candidates=None, retry=None):
+        if stop is not None and stop.is_set():
+            raise ExtraCancelled()
         if isolated and candidates is None and len(keys)>1 and any(k in clue_keys for k in keys):
             pieces = [[k] for k in keys if k in clue_keys]
             explanations = [k for k in keys if k not in clue_keys]
@@ -823,6 +836,16 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                 f"가능하면 {angle}에 집중하고 20~55자 한 문장으로 써. JSON 키는 {key}. "
                 + str((retry or {}).get(key, ""))
             )
+        if previous and review:
+            prior = {str(line['speaker'] + 1): line['text'] for line in previous}
+            prompt += ("\n[첫 턴의 발언] " + json.dumps(prior, ensure_ascii=False) +
+                       "\n같은 번호의 첫 발언과 같은 사실만 바꿔 말한 경우도 false야. 새로운 조건이나 예시가 있어야 해.")
+        elif previous:
+            # A speaker only sees clues for its own concept.
+            assigned = {int(key) - 1 == liar for key in keys}
+            prior = [line["text"] for line in previous if (line["speaker"] == liar) in assigned]
+            prompt += ("\n이미 말한 단서: " + json.dumps(prior, ensure_ascii=False) +
+                       "\n앞선 문장을 반복하지 말고 같은 자료 속 다른 특징, 조건이나 예시를 한 문장으로 말해.")
         before = perf_counter()
         try:
             reply = dialogue_model_call(
@@ -865,6 +888,14 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                 {key: text for key, text in pending_review.items() if key in clue_keys},
                 answer_pattern, preserved=[confirmed[key] for key in clue_keys if key in confirmed],
             )
+            if previous:
+                used = {clue_key(line["text"]) for line in previous}
+                used.update(clue_key(text) for text in confirmed.values())
+                for key, text in pending_review.items():
+                    normalized = clue_key(text)
+                    if normalized in used:
+                        issues[key] = ("duplicate", "앞의 발언과 다른 예시나 특징을 골라 새로 설명해.")
+                    used.add(normalized)
             for key, (reason, _) in issues.items():
                 if last_issue.get(key) != (pending_review[key], reason):
                     report("clue", reason, [key])
@@ -891,8 +922,8 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
         if len(confirmed) == len(tasks):
             LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
-            return [{"speaker": i, "round": 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
-                key: confirmed[key] for key in COMPARISON_KEYS
+            return [{"speaker": i, "round": 2 if previous else 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
+                key: confirmed[key] for key in COMPARISON_KEYS if not previous
             }
 
     unconfirmed = [key for key in tasks if key not in confirmed]
@@ -1043,7 +1074,8 @@ def start(r: StartRequest):
         lines, comparison = prepare_dialogue(
             config, concept, liar_concept, source_a, source_b, liar, answer_pattern
         )
-        game = Round(secrets.token_urlsafe(18), concept, liar_concept, liar, lines, comparison)
+        game = Round(secrets.token_urlsafe(18), concept, liar_concept, liar, lines, comparison,
+                     sources=(source_a, source_b), answer_pattern=answer_pattern)
         with uploaded.lock:
             uploaded.game = game
     except (OSError, KeyError, TypeError, IndexError) as exc:
@@ -1057,6 +1089,14 @@ def start(r: StartRequest):
         'round_id': game.id, 'names': NAMES,
         'total_turns': len(NAMES), 'progress': game.progress, 'lines': game.lines
     }
+
+
+def extra_clues(g: Round, stop=None):
+    config = tuple(os.getenv(key, '').strip() for key in (
+        'LIAR_LLM_API_URL', 'LIAR_LLM_API_KEY', 'LIAR_LLM_MODEL'))
+    lines, _ = prepare_dialogue(config, g.concept, g.liar_concept, *g.sources, g.liar,
+                                g.answer_pattern, previous=g.lines, stop=stop)
+    return lines
 
 
 def active_round(session: Session, round_id: str) -> Round:
