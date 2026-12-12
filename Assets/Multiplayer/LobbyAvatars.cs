@@ -286,7 +286,7 @@ namespace CampusCommons.Multiplayer
                     backRewards = host.AddComponent<RemoteBackRewards>();
                 }
                 if (backRewards) backRewards.Apply(peer.back_rewards, sitting);
-                study.Present(seat && seat.GetComponentInParent<StudySeatGroup>() ? seat : null, peer.study_activity);
+                study.Present(InSpace(peer.pose.x, Portal.Space.Library) ? seat : null, peer.study_activity);
                 if (seated == sitting) return;
                 seated = sitting;
                 if (visual) visual.localPosition = standingOffset + (seated ? new Vector3(0f, -.24f, -.05f) : Vector3.zero);

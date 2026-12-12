@@ -20,10 +20,16 @@ public static class StudySessionChecks
         Check(StudySession.LabelFor("phone")=="휴대폰 사용중","Phone label");
         Check(StudySession.LabelFor("other")=="다른활동중","Other label");
         Check(StudySession.LabelFor("studying")=="공부중","Study label");
-        s.Begin(true,true);s.FrameSeen(10);
-        Check(!s.CameraStalled(14),"Short frame gap allowed");
-        Check(s.CameraStalled(16),"Disconnected camera detected");
-        s.Stop();Check(!s.CameraStalled(30),"Stopped session has no stale camera");
+        s.FrameSeen(10);
+        long submitted = s.FrameNumber;
+        for(int i=11;i<=18;i++) s.FrameSeen(i);
+        Check(s.HasFreshFrame(submitted,18.1),"Frames arriving during an eight-second model request are usable");
+        submitted=s.FrameNumber;
+        Check(!s.HasFreshFrame(submitted,18.2),"Never reuse a submitted camera image");
+        s.FrameSeen(19);Check(!s.HasFreshFrame(submitted,24),"Stale buffered frames do not count");
+        s.DiscardFrame();Check(!s.HasFreshFrame(submitted,24),"Focus changes invalidate the old image");
+        s.FrameSeen(25);Check(s.HasFreshFrame(submitted,25),"Capture can recover after a gap");
+        s.Stop();Check(!s.HasFreshFrame(submitted,26),"Stopped session releases its sample");
         Console.WriteLine("STUDY_SESSION_PASS");
     }
 }

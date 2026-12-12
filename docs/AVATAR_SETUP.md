@@ -1,5 +1,11 @@
 # CampusCommons — 3D 아바타 설치 및 사용 가이드
 
+## 팀원용 빠른 설정
+
+Unity **6000.4.5f1**에서 **Package Manager → My Assets**를 열고 **Stylized Customizable Avatars FREE**를 프로젝트에 Import합니다. 목록에 없으면 아래 Asset Store 페이지에서 자신의 Unity 계정에 먼저 추가합니다. 임포트와 컴파일이 끝나면 **CampusCommons → Setup → Prepare Sunbox Avatar**를 누릅니다.
+
+이 메뉴는 로컬 원본에서 `LibraryAvatar.prefab`과 `LibraryMovement.controller`를 준비하고 Standalone에 `CAMPUS_SUNBOX_AVATAR`를 추가합니다. 이미 준비된 파일과 다른 심볼은 유지합니다. 원본과 생성된 리소스는 Git에서 제외합니다. 심볼을 추가하면서 생긴 `ProjectSettings/ProjectSettings.asset`의 해당 변경은 빌드 PC에만 둡니다. 컴파일 후 로비에서 **V**로 3인칭을 선택하면 캐릭터를 볼 수 있습니다. 공부 판정까지 실행하는 순서는 [팀원용 실행 안내](distribution/DESKTOP.md#unity-편집기에서-공부-인식-준비)에 있습니다.
+
 ## 1. 작업 개요
 
 기존 CampusCommons 도서관의 기본 도형 캐릭터를 Unity Asset Store의 **Stylized Customizable Avatars FREE** 기반 캐릭터로 교체하고 커스터마이징 기능을 개발했습니다.
@@ -230,10 +236,8 @@ Player.cs 연결 코드는 PR #20에 포함되어 있습니다. PR #20 → #18 �
 
 1. Stylized Customizable Avatars FREE를 Unity Asset Store에서 Import합니다.
 2. Unity UI(uGUI)와 Animation 모듈을 확인합니다.
-3. `CAMPUS_SUNBOX_AVATAR`를 Scripting Define Symbols에 추가합니다.
-4. `LibraryAvatar.prefab`과 `LibraryMovement.controller`를 준비합니다.
-5. Sunbox의 `AvatarCustomization.cs`에서 모자 검색 시 null 항목을 검사하도록 수정합니다.
-6. Unity를 다시 컴파일하고 캐릭터 기능을 테스트합니다.
+3. **CampusCommons → Setup → Prepare Sunbox Avatar**를 실행하고 Unity의 컴파일이 끝나면 로비에서 캐릭터를 확인합니다. 수동 준비 경로는 위의 4절과 5절에 있습니다.
+4. 남성 캐릭터를 변경할 때 모자 검색 오류가 발생하면 위의 7절을 확인합니다.
 
 Sunbox 원본 에셋과 파생 프리팹은 라이선스 확인 없이 공개 GitHub 저장소에 업로드하지 않습니다.
 
