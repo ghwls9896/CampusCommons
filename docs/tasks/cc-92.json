@@ -2,7 +2,7 @@
   "id": "cc-92",
   "title": "퀴즈 출제 대기 단축과 승패 연출 통합",
   "owner": "HIGHCHOI",
-  "branch": "perf/cc-92-quiz-start",
+  "branch": "fix/cc-92-quiz-start",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/92",
   "scope": [
     "Assets/QuizRoom/",

@@ -177,6 +177,16 @@ namespace CampusCommons.TeamProgression
             }
         }
 
+        internal int FinaleRewards
+        {
+            get
+            {
+                SyncAccount();
+                int unlocked = (1 << Mathf.Clamp(accountLevel - 4, 0, RewardCount)) - 1;
+                return currentUserId == null ? 0 : equippedMask & unlocked;
+            }
+        }
+
         internal LevelReward VisibleRewards
         {
             get

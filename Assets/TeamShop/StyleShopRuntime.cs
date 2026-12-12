@@ -20,6 +20,8 @@ namespace CampusCommons.TeamShop
             public string[] equippedFx; // Read once for paid accounts that used the old device save.
         }
 
+        internal int FinaleEffects => visualEffects?.EquippedMask ?? 0;
+
         public static StyleShopRuntime Instance { get; private set; }
         private const string KeyPrefix = "CampusCommons.StyleShop.Outfit.v2.";
         private AccountSession account;

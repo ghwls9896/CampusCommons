@@ -8,8 +8,10 @@ namespace CampusCommons.Quiz
         internal const float Duration = 5f;
         readonly GameObject stage = new GameObject("Quiz result stage");
         readonly QuizFinaleActor[] actors = new QuizFinaleActor[2];
-        float start = -1;
-        int winner, perspective;
+        float start;
+        bool initialized;
+        int winner;
+        string headline, runnerUp;
         bool showing;
         GUIStyle title;
         Material ringMaterial;
@@ -25,6 +27,9 @@ namespace CampusCommons.Quiz
         internal void Capture(int slot, Transform source, QuizDuelPlayer participant) =>
             actors[slot] = new QuizFinaleActor(source, stage.transform, participant);
 
+        internal void CaptureEquipped(int slot, Transform baseBody, QuizDuelPlayer participant) =>
+            actors[slot] = new QuizFinaleActor(baseBody, stage.transform, participant, true);
+
         internal static int Winner(QuizDuelResult a, QuizDuelResult b)
         {
             float Points(QuizDuelResult result) => result.max_points > 0 ? result.earned_points : result.score;
@@ -35,11 +40,16 @@ namespace CampusCommons.Quiz
         internal bool Present(QuizDuelState state, Vector3 board, Camera camera)
         {
             if (state.results?.Length != 2) return false;
-            if (start < 0)
+            if (!initialized)
             {
-                start = Time.unscaledTime;
+                initialized = true;
+                // Account for normal polling skew while keeping a presentation for a late viewer.
+                start = Time.unscaledTime - Mathf.Clamp(state.results_elapsed_ms * .001f, 0, 1f);
                 winner = Winner(state.results[0], state.results[1]);
-                perspective = state.self_slot;
+                var winningResult = state.results[0].slot == winner ? state.results[0] : state.results[1];
+                headline = winner < 0 ? "무승부" : winningResult.nickname + " 승리";
+                var other = state.results[0].slot == winner ? state.results[1] : state.results[0];
+                runnerUp = winner < 0 ? null : other.nickname + " 패배";
                 var shader = Shader.Find("Sprites/Default");
                 if (shader)
                 {
@@ -152,7 +162,7 @@ namespace CampusCommons.Quiz
             var tint = GUI.color;
             int depth = GUI.depth;
             GUI.depth = -9000;
-            Color accent = winner < 0 ? Violet : winner == perspective ? Gold : Ice;
+            Color accent = winner < 0 ? Violet : Gold;
             float band = Mathf.Min(h * .205f, w * .19f);
             RectFill(0, 0, w, band, new Color(.025f, .034f, .085f, .94f));
             RectFill(0, band, w, 2, accent);
@@ -181,21 +191,31 @@ namespace CampusCommons.Quiz
             }
             if (title == null) title = new GUIStyle(GUI.skin.label) {
                 font = Resources.Load<Font>("KIT/NotoSansKR"), fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter, padding = new RectOffset()
+                alignment = TextAnchor.MiddleCenter, padding = new RectOffset(), richText = false
             };
-            title.fontSize = Mathf.RoundToInt(band * (.65f + .09f * Mathf.Exp(-t * 5)));
-            string label = winner < 0 ? "무승부" : winner == perspective ? "승리" : "패배";
-            var rect = new Rect(0, 0, w, band);
             GUI.color = Color.white;
-            title.normal.textColor = accent;
-            GUI.Label(rect, label, title);
+            float topHeight = runnerUp == null ? band : band * .72f;
+            DrawTitle(headline, new Rect(0, 0, w, topHeight), topHeight * (.65f + .09f * Mathf.Exp(-t * 5)), accent);
+            if (runnerUp != null)
+                DrawTitle(runnerUp, new Rect(0, topHeight, w, band - topHeight), band * .18f, Ice);
             GUI.matrix = matrix;
             GUI.color = tint;
             GUI.depth = depth;
         }
 
+        void DrawTitle(string text, Rect rect, float size, Color color)
+        {
+            title.fontSize = Mathf.Max(1, Mathf.RoundToInt(size));
+            float width = title.CalcSize(new GUIContent(text)).x;
+            if (width > rect.width * .9f)
+                title.fontSize = Mathf.Max(1, (int)(title.fontSize * rect.width * .9f / width));
+            title.normal.textColor = color;
+            GUI.Label(rect, text, title);
+        }
+
         public void Dispose()
         {
+            foreach (var actor in actors) actor?.Dispose();
             stage.SetActive(false);
             UnityEngine.Object.Destroy(stage);
             if (ringMaterial) UnityEngine.Object.Destroy(ringMaterial);

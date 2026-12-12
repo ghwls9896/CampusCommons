@@ -133,12 +133,12 @@ namespace CampusCommons.LiarGame
                     guests[i] = null;
                 }
                 if (!remote || guests[i] != null) continue;
-                Transform seat = chairs[i + 6].transform;
-                Vector3 position = seat.position - Vector3.up * .72f;
+                var seat = chairs[i + 6];
+                Vector3 position = seat.transform.position - Vector3.up * .72f;
                 var peer = new LobbyPeer { nickname = name, pose = new LobbyMove {
-                    x = position.x, y = position.y, z = position.z, yaw = seat.eulerAngles.y, motion = "idle"
+                    x = position.x, y = position.y, z = position.z, yaw = seat.transform.eulerAngles.y, motion = "idle"
                 }};
-                guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, true);
+                guests[i] = new LobbyAvatars.RemoteAvatar(player.transform.Find("Student character"), avatarPrefab, peer, seat);
             }
             ownSeat = map.own_seat;
             seatLevels = map.levels;

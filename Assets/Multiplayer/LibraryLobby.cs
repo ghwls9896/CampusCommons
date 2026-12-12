@@ -79,7 +79,7 @@ namespace CampusCommons.Multiplayer
             if (selfId != null && Time.unscaledTime >= nextSample)
             {
                 nextSample = Time.unscaledTime + .101f;
-                connection.Publish(avatars.Sample(), connection.SupportsAppearance ? avatars.SampleAppearance() : null, profile);
+                connection.Publish(avatars.Sample(connection.SupportsStudyActivity), connection.SupportsAppearance ? avatars.SampleAppearance() : null, profile);
             }
             avatars.Tick();
         }
