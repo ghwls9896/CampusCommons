@@ -1,7 +1,11 @@
 """Private self-hosted inference. Deployment requires a verified free-credit window."""
 from datetime import date, datetime, timezone
+import json
 import os
 import subprocess
+import time
+import urllib.error
+import urllib.request
 import modal
 
 MODEL = "gemma-4-E4B-it"
@@ -25,7 +29,26 @@ image = (modal.Image.from_registry(IMAGE, add_python="3.12").entrypoint([])
               scaledown_window=10, timeout=180)
 @modal.web_server(8080, startup_timeout=95, requires_proxy_auth=True)
 def inference():
-    subprocess.Popen(["/app/llama-server", "-m", "/model.gguf", "--alias", MODEL,
+    server = subprocess.Popen(["/app/llama-server", "-m", "/model.gguf", "--alias", MODEL,
                       "--host", "0.0.0.0", "--port", "8080", "-ngl", "99",
                       "-c", "8192", "-np", "1", "--reasoning", "off", "--no-webui",
                       "--log-disable"])
+
+    # llama-server binds the port before the weights are ready for inference.
+    deadline = time.monotonic() + 90
+    while server.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as response:
+                if json.load(response).get("status") == "ok":
+                    return
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code != 503:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        time.sleep(0.25)
+    if server.poll() is None:
+        server.terminate()
+        raise TimeoutError("Gemma did not become ready within 90 seconds")
+    raise RuntimeError(f"llama-server exited during startup (code {server.returncode})")
