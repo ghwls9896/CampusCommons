@@ -38,3 +38,9 @@ backend/*.pdf
 /.distribution-work/
 /Assets/StreamingAssets/StudyRuntime/
 /Assets/StreamingAssets/StudyRuntime.meta
+
+# Sunbox assets imported from My Assets and the local avatar resources made from them
+/Assets/SunboxGames/
+/Assets/SunboxGames.meta
+/Assets/Resources/TeamAvatar/
+/Assets/Resources/TeamAvatar.meta

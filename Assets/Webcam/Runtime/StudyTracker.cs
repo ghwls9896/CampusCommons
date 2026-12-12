@@ -34,7 +34,7 @@ namespace CampusCommons.Webcam
         const double RecentWeightSeconds = .8;
         const double StudyConfirmation = 3;
         const double NonstudyConfirmation = 2;
-        const double DrowsyConfirmation = 8;
+        int previousCameraActivity = -1;
         const string Studying = "studying";
         const string Other = "other";
 
@@ -54,9 +54,10 @@ namespace CampusCommons.Webcam
         string labelCandidate;
 
         public double StudySeconds { get; private set; }
+        public bool WaitingForWindowDecision { get; private set; }
         public string Label { get; private set; }
 
-        public void Observe(double capturedAt, double[] scores)
+        public void Observe(double capturedAt, double[] scores, bool screenAgrees = false, double? receivedAt = null)
         {
             if (double.IsNaN(capturedAt) || double.IsInfinity(capturedAt) || !ValidScores(scores)) return;
             if (capturedAt <= lastCapture) return;
@@ -87,9 +88,24 @@ namespace CampusCommons.Webcam
                 labelCandidate = candidate;
                 labelCandidateSince = capturedAt;
             }
-            double labelDelay = candidate == "drowsy" ? DrowsyConfirmation :
+            // Strong agreeing observations can update the HUD before time is committed.
+            double labelDelay = (candidate == Studying || candidate == Other) &&
+                weightedScores[best] / totalWeight >= .75 ? 1 :
                 candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (capturedAt - labelCandidateSince >= labelDelay) Label = candidate;
+            if (candidate != "drowsy" && capturedAt - labelCandidateSince >= labelDelay)
+                Label = candidate;
+
+            int raw = 0;
+            for (int i = 1; i < scores.Length; i++)
+                if (scores[i] > scores[raw]) raw = i;
+            bool cameraActivity = raw == 1 || raw == 3 || raw == 4;
+            // Sleep must repeat, and its label must disappear as soon as the evidence changes.
+            if ((Label == "drowsy" && raw != 4) || (Label == "away" && raw != 3))
+                Label = null;
+            if (cameraActivity && ((raw != 4 && scores[raw] >= .75) ||
+                (raw == previousCameraActivity && scores[raw] >= .35)))
+                Label = States[raw];
+            previousCameraActivity = cameraActivity && scores[raw] >= .35 ? raw : -1;
 
             if (studyEvidence == studying)
             {
@@ -114,6 +130,15 @@ namespace CampusCommons.Webcam
             }
 
             if (!studying && !timeTransitionPending && Label == Studying) Label = Other;
+            if ((screenAgrees || !WaitingForWindowDecision) && (raw == 0 || raw == 2) && scores[raw] >= .85)
+                Label = States[raw];
+
+            if (WaitingForWindowDecision && Label != null)
+            {
+                // Exclude both inference time and all provisional samples from later backfill.
+                committedUntil = Math.Max(capturedAt, receivedAt ?? capturedAt);
+                WaitingForWindowDecision = false;
+            }
         }
 
         string RecordedState()
@@ -136,7 +161,7 @@ namespace CampusCommons.Webcam
 
         void Commit(double end, string state)
         {
-            if (end <= committedUntil) return;
+            if (WaitingForWindowDecision || end <= committedUntil) return;
             if (state == Studying) StudySeconds += end - committedUntil;
             intervals.Add(new StudyInterval { Start = committedUntil, End = end, State = state });
             committedUntil = end;
@@ -148,10 +173,17 @@ namespace CampusCommons.Webcam
             intervals.Clear();
         }
 
+        public void WindowChanged()
+        {
+            Break();
+            WaitingForWindowDecision = true;
+        }
+
         public void Break()
         {
             // An unresolved transition or a gap provides no additional observed time.
             samples.Clear();
+            previousCameraActivity = -1;
             studying = timeTransitionPending = false;
             lastCapture = double.NaN;
             Label = labelCandidate = null;

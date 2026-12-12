@@ -88,8 +88,9 @@ namespace CampusCommons.Webcam
         {
             // Do not expose local paths or implementation details to players.
             error = e is UnauthorizedAccessException ? "공부 인식 파일을 저장할 수 없습니다. 저장 권한을 확인해 주세요." :
+                e is FileNotFoundException || e is DirectoryNotFoundException ? "공부 인식 패키지 파일을 찾을 수 없습니다. 게임의 전체 배포 폴더를 확인해 주세요." :
                 e is InvalidDataException ? e.Message : "공부 인식 준비를 완료하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.";
-            Debug.LogWarning("Study runtime preparation failed: " + e.GetType().Name);
+            Debug.LogWarning($"STUDY_STARTUP package_failed platform={platform} type={e.GetType().Name} stage={status}");
         }
         void OnApplicationQuit() { cancel?.Cancel(); }
         void OnDestroy()

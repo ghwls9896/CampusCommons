@@ -53,6 +53,15 @@ public static class StudyAvatarPresentationChecks
             playerObject.AddComponent<CharacterController>();
             var player = playerObject.AddComponent<Player>();
             player.enabled = false;
+#if CAMPUS_SUNBOX_AVATAR
+            typeof(Player).GetMethod("BuildAvatar", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(player, null);
+            var avatar = player.GetComponentInChildren<Sunbox.Avatars.AvatarCustomization>(true);
+            Check(avatar, "Player failed to instantiate the Sunbox prefab");
+            avatar.UpdateCustomization();
+            Check(avatar.CurrentBase && avatar.CurrentGenderSkinnedRenderer && avatar.CurrentGenderSkinnedRenderer.sharedMesh,
+                "Sunbox body mesh missing");
+            var previousPoses = new System.Collections.Generic.List<Quaternion[]>();
+#endif
             var group = new GameObject("Test study seats").AddComponent<StudySeatGroup>();
             var seat = new GameObject("Test seat").AddComponent<Seat>();
             seat.transform.SetParent(group.transform);
@@ -81,6 +90,7 @@ public static class StudyAvatarPresentationChecks
                 scores[ScoreIndices[stateIndex]] = 1;
                 for (int sample = 0; sample <= 18; sample++) tracker.Observe(sample * .5, scores);
                 Check(tracker.Label == States[stateIndex], "Tracker did not confirm " + States[stateIndex]);
+                Check(session.Apply(session.Epoch, tracker.Label), "Session discarded the confirmed state");
                 update.Invoke(presentation, null);
                 Check((string)Field(typeof(StudyAvatarPresentation), "selected").GetValue(presentation) == States[stateIndex], "Wrong presentation for " + States[stateIndex]);
                 present.Invoke(remote, new object[] { seat, tracker.Label });
@@ -105,7 +115,25 @@ public static class StudyAvatarPresentationChecks
                     Check(material.mainTexture && material.mainTexture.name == (stateIndex == 0 ? "StudyScreen" : "OtherScreen"), "Laptop screen mismatch");
                     Check(Mathf.Abs(laptop.transform.localPosition.x - (stateIndex == 4 ? 0 : -.18f)) < .001f, "Laptop position mismatch");
                 }
+#if CAMPUS_SUNBOX_AVATAR
+                typeof(StudyAvatarPresentation).GetMethod("LateUpdate", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(presentation, null);
+                var bones = (Transform[])Field(typeof(StudyAvatarPresentation), "bones").GetValue(presentation);
+                Check(bones != null && Array.TrueForAll(bones, bone => bone), "Sunbox study pose missing a bone");
+                var pose = Array.ConvertAll(bones, bone => bone.localRotation);
+                foreach (var previous in previousPoses)
+                {
+                    bool changed = false;
+                    for (int i = 0; i < pose.Length; i++)
+                        changed |= Quaternion.Angle(pose[i], previous[i]) > .5f;
+                    Check(changed, "Sunbox pose duplicated a previous activity: " + States[stateIndex]);
+                }
+                previousPoses.Add(pose);
+#endif
             }
+#if CAMPUS_SUNBOX_AVATAR
+            Debug.Log("STUDY_SUNBOX_POSES_PASS player prefab, rendered body and five distinct skeletal poses");
+#endif
             present.Invoke(remote, new object[] { null, null });
             Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(remote) == null, "Remote props remained after standing");
             seat.occupant = null;
@@ -114,7 +142,7 @@ public static class StudyAvatarPresentationChecks
             seat.occupant = player;
             tracker.Break();
             update.Invoke(presentation, null);
-            Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) == null, "Stale props after tracker reset");
+            Check(Field(typeof(StudyAvatarPresentation), "props").GetValue(presentation) != null, "A pending observation hid the last presented activity");
             session.Stop();
             update.Invoke(presentation, null);
             Check(Field(typeof(StudyAvatarPresentation), "selected").GetValue(presentation) == null, "Stopped session retained a state");

@@ -2,6 +2,6 @@ using UnityEngine;
 
 namespace CampusCommons.GrandLibrary
 {
-    // Only seats beneath this group can start a lobby study session.
+    // Identifies the study desk area in the lobby layout.
     public sealed class StudySeatGroup : MonoBehaviour { }
 }
