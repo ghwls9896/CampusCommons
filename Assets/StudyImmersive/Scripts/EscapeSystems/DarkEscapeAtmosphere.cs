@@ -7,7 +7,7 @@ namespace CampusCommons.StudyImmersive
     public sealed class DarkEscapeAtmosphere : MonoBehaviour
     {
         const string ResourceFolder = "EscapeSounds/Night/";
-        const float AmbientVolume = .22f;
+        float AmbientVolume => game.CurrentMode == EscapeGame.Mode.Hard ? .72f : .22f;
         const float StingerRearmSeconds = 10f;
         const float SightingRetrySeconds = .5f;
         const float CryMinInterval = 45f;
