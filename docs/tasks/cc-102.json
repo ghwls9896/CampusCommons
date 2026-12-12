@@ -62,7 +62,8 @@
   "shared_files": [
     "Assets/GrandLibrary/Scripts/Player.cs",
     "Assets/LiarGame/Resources/LiarGame/MafiaSession.prefab",
-    "backend/app.py"
+    "backend/app.py",
+    "render.yaml"
   ],
   "depends_on": [
     "#82",
