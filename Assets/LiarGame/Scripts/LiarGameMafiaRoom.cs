@@ -178,6 +178,7 @@ namespace CampusCommons.LiarGame
         internal bool DrawNameplates(Action<Vector2, string, int> draw)
         {
             if (!session || !player || !roomCamera) return false;
+            if (session.InPortrait) return true;
             for (int i = 0; i < seatNames.Length; i++)
             {
                 if (string.IsNullOrEmpty(seatNames[i])) continue;

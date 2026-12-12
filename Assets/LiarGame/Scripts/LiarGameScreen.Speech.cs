@@ -20,6 +20,8 @@ namespace CampusCommons.LiarGame
         private TMP_Text speechScrollHint;
         private Vector2 speechCanvasSize;
         private int speechSpeaker = -1;
+        private double speechStart;
+        internal bool InPortrait => stage && stage.InPortrait;
 
         private void BuildSpeechBubble(Transform canvas)
         {
@@ -66,8 +68,8 @@ namespace CampusCommons.LiarGame
 
         private void ShowSpeechBubble(int speaker, string name, string text)
         {
+            if (speechSpeaker != speaker) speechStart = Time.unscaledTimeAsDouble;
             speechSpeaker = speaker;
-            stage.MarkNpc(speaker);
             speechName.text = name;
             speechText.text = text;
             speechPanel.gameObject.SetActive(true);
@@ -77,6 +79,7 @@ namespace CampusCommons.LiarGame
 
         private void HideSpeechBubble()
         {
+            if (speechSpeaker >= 0) stage.EndPortrait();
             speechSpeaker = -1;
             speechPanel.gameObject.SetActive(false);
         }
@@ -92,7 +95,7 @@ namespace CampusCommons.LiarGame
         private void ResizeSpeechBubble(Vector2 canvasSize)
         {
             speechCanvasSize = canvasSize;
-            float width = Mathf.Min(Mathf.Clamp(canvasSize.x * .40f, 330f, 560f), canvasSize.x - 2f * SpeechEdge);
+            float width = Mathf.Min(Mathf.Clamp(canvasSize.x * .54f, 370f, 760f), canvasSize.x - 2f * SpeechEdge);
             speechPanel.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
 
             var scrollRect = Rect(speechScroll.gameObject);
@@ -103,7 +106,7 @@ namespace CampusCommons.LiarGame
             float stackPadding = speechScroll.content.GetComponent<VerticalLayoutGroup>().padding.vertical;
             float topPadding = -scrollRect.offsetMax.y;
             float fullHeight = topPadding + preferredHeight + stackPadding + SpeechBottomPadding;
-            float space = canvasSize.y * (1f - stage.GetSpeechAnchor(speechSpeaker).y) - SpeechTopInset - 34f;
+            float space = canvasSize.y * .43f - SpeechTopInset - 38f;
             float maximumHeight = Mathf.Clamp(space, 142f, 260f);
             bool overflow = fullHeight > maximumHeight;
 
@@ -121,23 +124,18 @@ namespace CampusCommons.LiarGame
 
         private void PositionSpeechBubble()
         {
-            Vector2 anchor = stage.GetSpeechAnchor(speechSpeaker);
             Rect bounds = speechCanvas.rect;
+            if (bounds.height < 1) return;
+            float crown = Mathf.Min(.72f, 1 - (SpeechTopInset + speechPanel.rect.height + 38f) / bounds.height);
+            var chat = Rect(chatPanel);
+            float floor = (chat.anchoredPosition.y + chat.rect.height + 22) / bounds.height;
+            stage.Speak(speechSpeaker, backend.Turn, (float)(Time.unscaledTimeAsDouble - speechStart), crown, floor);
+            Vector2 anchor = stage.GetSpeechAnchor(speechSpeaker);
             float halfWidth = speechPanel.rect.width * .5f;
-            float x = Mathf.Clamp(bounds.xMin + anchor.x * bounds.width,
-                bounds.xMin + SpeechEdge + halfWidth, bounds.xMax - SpeechEdge - halfWidth);
             float headX = bounds.xMin + anchor.x * bounds.width;
             float headY = bounds.yMin + anchor.y * bounds.height;
-            // Keep the card clear of other heads when the speaker is close to the camera.
-            float above = headY + 34;
-            for (int i = 0; i < 6; i++)
-            {
-                if (i == speechSpeaker) continue;
-                Vector2 other = stage.GetSpeechAnchor(i);
-                if (Mathf.Abs(bounds.xMin + other.x * bounds.width - x) < halfWidth + 48)
-                    above = Mathf.Max(above, bounds.yMin + other.y * bounds.height + 14);
-            }
-            float y = Mathf.Max(headY + 18, Mathf.Min(above, bounds.yMax - SpeechTopInset - speechPanel.rect.height));
+            float x = Mathf.Clamp(headX, bounds.xMin + SpeechEdge + halfWidth, bounds.xMax - SpeechEdge - halfWidth);
+            float y = headY + 32f;
             speechPanel.anchoredPosition = new Vector2(x, y);
             float baseX = Mathf.Clamp(headX - x, -halfWidth + 30, halfWidth - 30);
             speechTail.Point(baseX, headX - x - baseX, y - headY - 4);

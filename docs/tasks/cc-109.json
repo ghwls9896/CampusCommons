@@ -1,11 +1,11 @@
 {
   "id": "cc-109",
-  "title": "라이어룸 좌석 외형·채팅과 방장 지목 및 추가 발언",
+  "title": "라이어룸 좌석 외형·채팅과 방장 지목, 추가 발언과 검거 연출",
   "owner": "HIGHCHOI",
   "branch": "feat/cc-109-liar-team",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/109",
   "scope": ["Assets/LiarGame/", "backend/liar_game/"],
   "shared_files": [],
   "depends_on": ["cc-102"],
-  "validation": ["서버 API 권한, 준비 상태, 팀 결과, 타이머 및 추가 발언 검사", "Unity 6000.4.5f1 Play Mode와 macOS 빌드"]
+  "validation": ["서버 API 권한, 준비 상태, 팀 결과, 타이머 및 추가 발언 검사", "여섯 발언자 단독 촬영, 검거 성공·실패와 토론·결과·퇴석 시 카메라 및 렌더링 레이어 복원", "Unity 6000.4.5f1 Play Mode와 macOS 빌드"]
 }

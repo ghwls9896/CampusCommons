@@ -43,7 +43,7 @@ namespace CampusCommons.LiarGame
         private string extra;
         private int requestVersion;
         private LiarGameBackend.NpcMessage[] previousLines = Array.Empty<LiarGameBackend.NpcMessage>();
-        private CanvasGroup subtitleGroup;
+        private GameObject subtitleObject;
         private TMP_Text subtitle;
         private TMP_Text resultPrompt;
         private double resultClickAfter;
@@ -354,17 +354,13 @@ namespace CampusCommons.LiarGame
             loadingTitle = Label(loadingCard.transform, "", 33, Gold, FontStyles.Bold);
             loadingTitle.alignment = TextAlignmentOptions.Center;
 
-            var subtitleObject = NewUI("Cinematic subtitle", canvasGo.transform);
+            subtitleObject = NewUI("Cinematic subtitle", canvasGo.transform);
             var subtitleRect = Rect(subtitleObject);
-            SetBounds(subtitleRect, new Vector2(.07f, 0), new Vector2(.93f, 0));
+            SetBounds(subtitleRect, new Vector2(.5f, 0), new Vector2(.5f, 0));
             subtitleRect.pivot = new Vector2(.5f, 0);
             subtitleRect.anchoredPosition = new Vector2(0, 58);
-            subtitleRect.sizeDelta = new Vector2(0, 88);
+            subtitleRect.sizeDelta = new Vector2(550, 68);
             RoundedImage(subtitleObject, PanelOverlay).raycastTarget = false;
-            subtitleGroup = subtitleObject.AddComponent<CanvasGroup>();
-            subtitleGroup.alpha = 0;
-            subtitleGroup.blocksRaycasts = false;
-            subtitleGroup.interactable = false;
             subtitle = Label(subtitleObject.transform, "", 37, Title, FontStyles.Bold);
             SetBounds(Rect(subtitle.gameObject), Vector2.zero, Vector2.one);
             subtitle.margin = new Vector4(16, 8, 16, 8);
@@ -383,6 +379,7 @@ namespace CampusCommons.LiarGame
             resultPrompt = Label(prompt.transform, "클릭해서 결과 확인", 21, Title, FontStyles.Bold);
             SetBounds(Rect(resultPrompt.gameObject), Vector2.zero, Vector2.one);
             resultPrompt.alignment = TextAlignmentOptions.Center;
+            BuildVerdictHeader(canvasGo.transform);
         }
 
         private ScrollRect CreateScroll(RectTransform parent, float top, float bottom)
@@ -486,7 +483,8 @@ namespace CampusCommons.LiarGame
             againButton.interactable = extra is "ready" or "loading";
             secondsShown = -1;
             if (discussing) RefreshTimer();
-            subtitleGroup.gameObject.SetActive(page is Page.Reveal or Page.AwaitResult);
+            subtitleObject.SetActive(page is Page.Reveal or Page.AwaitResult);
+            verdictHeader.gameObject.SetActive(subtitleObject.activeSelf);
             resultPrompt.transform.parent.gameObject.SetActive(CanConfirmResult());
             if (page != Page.Result) ApplyResultOpacity(1);
             stage.SetSetupLayout(setup);
@@ -927,23 +925,12 @@ namespace CampusCommons.LiarGame
             page = response.timed_out ? Page.Result : Page.Reveal;
             Render();
             if (response.timed_out) return;
-            SetSubtitle("");
-            subtitle.fontSizeMin = 22;
-            subtitle.fontSizeMax = 37;
-            resultCinematic.Begin(stage, response.chosen, response.correct, SetSubtitle, WaitForResultClick);
+            resultCinematic.Begin(stage, this, response);
         }
 
-        private void SetSubtitle(string text)
-        {
-            subtitle.text = text;
-            subtitleGroup.alpha = string.IsNullOrEmpty(text) ? 0 : 1;
-        }
-
-        private void WaitForResultClick()
+        internal void WaitForResultClick()
         {
             if (!isActiveAndEnabled || page != Page.Reveal) return;
-            subtitle.fontSizeMin = 28;
-            subtitle.fontSizeMax = 51;
             resultClickAfter = Time.unscaledTimeAsDouble + .23;
             page = Page.AwaitResult;
             Render();
@@ -951,7 +938,6 @@ namespace CampusCommons.LiarGame
 
         private void RevealResult()
         {
-            SetSubtitle("");
             resultFadeStarted = Time.unscaledTimeAsDouble;
             ApplyResultOpacity(0);
             page = Page.Result;
@@ -962,6 +948,7 @@ namespace CampusCommons.LiarGame
         {
             PollRoom();
             RefreshTimer();
+            if (page is Page.Reveal or Page.AwaitResult) TickVerdict();
             if (page == Page.AwaitResult)
             {
                 var prompt = resultPrompt.transform.parent.gameObject;
