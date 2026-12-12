@@ -60,6 +60,7 @@ namespace CampusCommons.LiarGame
         };
 
         private readonly Transform[] roots = new Transform[6];
+        private readonly Vector3[] headAnchors = new Vector3[6];
         private readonly Transform[] chairs = new Transform[6];
         private readonly NpcPlacement[] resolvedPlacements = new NpcPlacement[6];
         private Transform selectionMarker;
@@ -205,7 +206,7 @@ namespace CampusCommons.LiarGame
                 model.transform.localRotation = Quaternion.Euler(0, prefabYaw, 0);
                 PrepareChairPose(model);
                 if (InRoom) ApplyRoomTint(model);
-                modelHasHitBox = FitNpcModel(model, root);
+                modelHasHitBox = FitNpcModel(model, root, out headAnchors[index]);
             }
             else
             {
@@ -229,6 +230,7 @@ namespace CampusCommons.LiarGame
 
             if (!modelHasHitBox)
             {
+                headAnchors[index] = Vector3.up * 2.88f;
                 var trigger = root.gameObject.AddComponent<CapsuleCollider>();
                 trigger.center = new Vector3(0, 1.40f, 0);
                 trigger.height = 3.0f;
@@ -362,8 +364,10 @@ namespace CampusCommons.LiarGame
             animator.Update(0);
         }
 
-        private bool FitNpcModel(GameObject model, Transform root)
+        private bool FitNpcModel(GameObject model, Transform root, out Vector3 headAnchor)
         {
+            headAnchor = Vector3.zero;
+            var points = new List<Vector3>();
             Bounds? combined = null;
             var pose = new Mesh();
             foreach (var renderer in model.GetComponentsInChildren<Renderer>())
@@ -376,7 +380,11 @@ namespace CampusCommons.LiarGame
                     if (vertices.Length == 0) continue;
                     var bounds = combined ?? new Bounds(skin.transform.TransformPoint(vertices[0]), Vector3.zero);
                     foreach (Vector3 vertex in vertices)
-                        bounds.Encapsulate(skin.transform.TransformPoint(vertex));
+                    {
+                        var world = skin.transform.TransformPoint(vertex);
+                        points.Add(world);
+                        bounds.Encapsulate(world);
+                    }
                     combined = bounds;
                 }
                 else if (renderer is MeshRenderer)
@@ -397,6 +405,21 @@ namespace CampusCommons.LiarGame
             Vector3 groundCenter = new Vector3(modelBounds.center.x, modelBounds.min.y, modelBounds.center.z);
             model.transform.localScale *= scale;
             model.transform.position -= (groundCenter - root.position) * scale;
+
+            // A seated character can lean past the seat centre. Locate the crown once
+            // from the upper part of its posed mesh, then project the local point each frame.
+            Bounds? crown = null;
+            float cutoff = modelBounds.max.y - size.y * .22f;
+            foreach (var point in points)
+            {
+                if (point.y < cutoff) continue;
+                Bounds top = crown ?? new Bounds(point, Vector3.zero);
+                top.Encapsulate(point);
+                crown = top;
+            }
+            Vector3 head = crown?.center ?? modelBounds.center;
+            head.y = modelBounds.max.y;
+            headAnchor = root.InverseTransformVector((head - groundCenter) * scale);
 
             size *= scale;
             var hitBox = root.gameObject.AddComponent<BoxCollider>();
@@ -553,7 +576,7 @@ namespace CampusCommons.LiarGame
             if (!stageCamera || speaker < 0 || speaker >= roots.Length || !roots[speaker])
                 return new Vector2(.5f, .65f);
 
-            Vector3 position = roots[speaker].position + Vector3.up * (resolvedPlacements[speaker].speechHeight * CinematicScale);
+            Vector3 position = roots[speaker].TransformPoint(headAnchors[speaker]);
             Vector3 viewport = stageCamera.WorldToViewportPoint(position);
             return viewport.z > 0 ? new Vector2(viewport.x, viewport.y) : new Vector2(.5f, .65f);
         }

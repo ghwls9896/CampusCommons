@@ -1,5 +1,6 @@
 """Authenticated single-worker rooms. Only the host can read/upload PDF data."""
 import asyncio
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import hashlib
 import os
@@ -11,12 +12,13 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from threading import Event
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from lobby import LobbyClose, read_account
+from lobby import Appearance, LobbyClose, read_account
 from progression import RoundReward
 from . import app as game
 
@@ -37,16 +39,90 @@ def enabled():
         return False
 
 
-class Message(game.RoundRequest):
+@dataclass
+class TeamRound:
+    turn: int = 1
+    deadline: float | None = None
+    choice: int | None = None
+    extra: str = 'none'
+    requested: bool = False
+    extra_lines: list | None = None
+    task: asyncio.Task | None = None
+    stop: Event = field(default_factory=Event)
+
+    def advance_turn(self, g):
+        self.turn = 2
+        self.requested = False
+        self.deadline = None
+        self.extra = 'used'
+        g.progress = 1
+
+    def check_timeout(self):
+        if self.deadline is not None and self.choice is None and time.monotonic() >= self.deadline:
+            self.choice = -1
+            self.stop.set()
+
+    def save_reward(self, room, member, g):
+        if self.choice is None or self.choice < 0 or member in room['rewards']:
+            return
+        try:
+            room['rewards'][member] = RoundReward(member, 'liar', g.id, 1, '', self.choice == g.liar)
+        except (sqlite3.Error, OSError) as exc:
+            # The decision is final. A participant's next state poll retries only the missing receipt.
+            game.LOGGER.warning("Team credit pending: %s", type(exc).__name__)
+
+    def result(self, g, reward):
+        index = self.choice
+        fields = reward.fields() if reward else {
+            'reward_status': 'ineligible' if index == -1 else 'pending', 'account_xp': 0
+        }
+        return dict(**fields, timed_out=index == -1, chosen=index,
+                    chosen_name=game.NAMES[index] if index >= 0 else '미지목',
+                    correct=index == g.liar, liar=g.liar, liar_name=game.NAMES[g.liar],
+                    concept=g.concept, liar_concept=g.liar_concept, **g.comparison)
+
+    def snapshot(self, room, uid, g, turn):
+        self.check_timeout()
+        state = dict(progress=g.progress, done=g.progress == 7, turn=self.turn,
+                     preparing=self.requested, extra=self.extra, chat_revision=room['chat_revision'],
+                     chat='\n'.join(room['chat']),
+                     remaining_ms=max(0, round(((self.deadline or 0) - time.monotonic()) * 1000)))
+        if self.turn != turn:
+            state['lines'] = self.extra_lines if self.turn == 2 else g.lines
+        if self.choice is not None:
+            self.save_reward(room, uid, g)
+            state['result'] = self.result(g, room['rewards'].get(uid))
+        return state
+
+
+async def generate_extra(g, stop):
+    return await run_in_threadpool(game.extra_clues, g, stop)
+
+
+class TeamRequest(game.RoundRequest):
+    turn: int = Field(default=1, ge=1, le=2)
+
+
+class Advance(TeamRequest):
+    progress: int = Field(ge=2, le=7)
+
+
+class Choice(TeamRequest):
+    candidate: int = Field(ge=0, lt=6)
+
+
+class Message(TeamRequest):
     text: str = Field(min_length=1, max_length=120)
 
 
 class SeatVisit(BaseModel):
+    appearance: Appearance | None = None
     session_id: str
     visit: str = Field(default="", max_length=64)
 
 
 class Join(BaseModel):
+    team: bool = False
     visit: str = Field(default="", max_length=64)
     code: str = Field(min_length=10, max_length=10)
 
@@ -89,7 +165,7 @@ def router(transport, verify=None):
         token = request.headers.get('authorization', '')
         key = hashlib.sha256(token.encode()).digest()
         if key in cache and cache[key][0] > time.time():
-            request.state.nickname, request.state.level = cache[key][2:]
+            request.state.nickname, request.state.level, request.state.effects = cache[key][2:]
             return cache[key][1]
         try:
             account = await read_account(token, transport)
@@ -97,14 +173,18 @@ def router(transport, verify=None):
             raise HTTPException(401, '로그인을 다시 확인해 주세요.')
         if len(cache) >= 64:
             cache.clear()
-        cache[key] = min(time.time()+30, account.expires_at), account.user_id, account.nickname, account.level
+        request.state.effects = (account.equipped_mask, account.shop_fx_mask)
+        cache[key] = (min(time.time()+30, account.expires_at), account.user_id, account.nickname,
+                      account.level, request.state.effects)
         request.state.nickname, request.state.level = account.nickname, account.level
         return account.user_id
 
     api = APIRouter(prefix='/v1/liar/api')
 
     def expire(sid):
-        rooms.pop(sid, None)
+        room = rooms.pop(sid, None)
+        if room and 'team_round' in room:
+            room['team_round'].stop.set()
         game.SESSIONS.pop(sid, None)
 
     def access(r, uid, host=False):
@@ -128,7 +208,17 @@ def router(transport, verify=None):
             raise HTTPException(409, f'{seat}번은 이미 사용 중입니다. {free}번 중 빈 의자에 앉아 같은 코드로 참가해 주세요.')
         return seat - 7
 
-    def new_room(uid, nickname, level, seat=None):
+    def discard_unused(sid):
+        room = rooms.get(sid)
+        if not room or not room.get('reserved') or len(room['members']) != 1 or sid in game.SESSIONS:
+            return
+        delay = room['reserved'] - time.monotonic()
+        if delay > 0:
+            asyncio.get_running_loop().call_later(delay, discard_unused, sid)
+        elif not room.get('uploading'):
+            expire(sid)
+
+    def new_room(uid, nickname, level, seat=None, team=False):
         if len(rooms) >= 16:
             raise HTTPException(429, '방이 모두 사용 중입니다. 잠시 후 다시 시도하세요.')
         sid = secrets.token_urlsafe(18)
@@ -138,17 +228,32 @@ def router(transport, verify=None):
         players = [None] * 4
         players[(seat or 7) - 7] = uid
         rooms[sid] = dict(host=uid, members={uid}, players=players, names={uid: nickname}, levels={uid: level}, visits={},
-                          code=code, votes={}, seen={})
+                          code=code, votes={}, seen={}, team=team, looks={})
+        if team and seat is None:
+            # Visiting the room without sitting down shouldn't hold a slot for an hour.
+            rooms[sid]['reserved'] = time.monotonic() + 120
+            asyncio.get_running_loop().call_later(120, discard_unused, sid)
         asyncio.get_running_loop().call_later(3600, expire, sid)
         return sid
 
+    @api.post('/team-room')
+    async def team_room(request: Request, uid=Depends(player), seat: int | None = Query(None, ge=7, le=10)):
+        return reserve_room(request, uid, seat, True)
+
     @api.post('/room')
     async def open_room(request: Request, uid=Depends(player), seat: int | None = Query(None, ge=7, le=10)):
-        sid = next((sid for sid, room in rooms.items() if room['host'] == uid and 'data' not in room), None)
+        return reserve_room(request, uid, seat, False)
+
+    def reserve_room(request, uid, seat, team):
+        sid = next((sid for sid, room in rooms.items() if room['host'] == uid
+                    and room['team'] == team and 'data' not in room), None)
         if sid is None:
-            sid = new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0), seat)
+            sid = new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0), seat, team)
+        elif seat is None and rooms[sid].get('reserved'):
+            rooms[sid]['reserved'] = time.monotonic() + 120
         elif seat is not None:
             room = rooms[sid]
+            room.pop('reserved', None)
             prune_waiting(room)
             players = room['players']
             if players[seat - 7] != uid:
@@ -172,37 +277,50 @@ def router(transport, verify=None):
                      session_id: str | None = None, model_select: bool = False, uid=Depends(player)):
         if (start_page is None) != (end_page is None):
             raise HTTPException(400, "시작과 끝 쪽을 모두 입력해 주세요.")
-        if session_id is not None:
-            host_room(session_id, uid)
+        room = host_room(session_id, uid) if session_id is not None else None
         size = request.headers.get('content-length', '')
         if not size.isdecimal() or int(size) > game.MAX_UPLOAD + 65536:
             raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
         if uploads.locked():
             raise HTTPException(429, '자료 처리 중입니다. 잠시 후 다시 시도하세요.')
-        async with uploads:
-            if request.headers.get('content-type', '').split(';')[0].strip() == 'application/pdf':
-                with tempfile.TemporaryFile() as file:
-                    async for chunk in request.stream():
-                        if file.tell() + len(chunk) > game.MAX_UPLOAD:
-                            raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
-                        file.write(chunk)
-                    doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page, model_select)
-            else:
-                async with request.form(max_files=1, max_fields=0) as form:
-                    if not getattr(form.get('pdf'), 'filename', None):
-                        raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                    doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page, model_select)
-            parsed = game.SESSIONS.pop(doc['session_id'])
-            sid = session_id if session_id is not None else new_room(uid, getattr(request.state, 'nickname', '방장'), getattr(request.state, 'level', 0))
-            room = host_room(sid, uid)
-            game.SESSIONS[sid] = parsed
-            return dict(doc, session_id=sid, code=room['code'])
+        if room:
+            room['uploading'] = True
+            room['uploaded_until'] = 0
+        try:
+            async with uploads:
+                doc = await read_pdf(request, start_page, end_page, model_select)
+                parsed = game.SESSIONS.pop(doc['session_id'])
+                sid = session_id or new_room(uid, getattr(request.state, 'nickname', '방장'),
+                                              getattr(request.state, 'level', 0))
+                room = host_room(sid, uid)
+                game.SESSIONS[sid] = parsed
+                room['uploaded_until'] = time.monotonic() + 12
+                return dict(doc, session_id=sid, code=room['code'])
+        finally:
+            if room:
+                room['uploading'] = False
+
+    async def read_pdf(request, start_page, end_page, model_select):
+        if request.headers.get('content-type', '').split(';')[0].strip() == 'application/pdf':
+            with tempfile.TemporaryFile() as file:
+                async for chunk in request.stream():
+                    if file.tell() + len(chunk) > game.MAX_UPLOAD:
+                        raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
+                    file.write(chunk)
+                doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page, model_select)
+        else:
+            async with request.form(max_files=1, max_fields=0) as form:
+                if not getattr(form.get('pdf'), 'filename', None):
+                    raise HTTPException(400, 'PDF 파일이 필요합니다.')
+                doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page, model_select)
+        return doc
 
     def release_guest(room, uid):
         room['members'].remove(uid)
         room['players'][room['players'].index(uid)] = None
         room['names'].pop(uid, None)
         room['levels'].pop(uid, None)
+        room['looks'].pop(uid, None)
         room['visits'].pop(uid, None)
         room['seen'].pop(uid, None)
 
@@ -219,7 +337,15 @@ def router(transport, verify=None):
                 room['seen'][uid] = time.monotonic()
             prune_waiting(room)
         room['levels'][uid] = getattr(request.state, 'level', 0)
-        return dict(levels=[room['levels'].get(member, 0) for member in room['players']],
+        extra = {}
+        if room['team']:
+            mask, fx = getattr(request.state, 'effects', (0, 0))
+            look = room['looks'].setdefault(uid, {})
+            if r.appearance:
+                look['appearance'] = r.appearance.model_dump()
+            look.update(back_rewards=mask, shop_fx_mask=fx)
+            extra['looks'] = [room['looks'].get(member, {}) for member in room['players']]
+        return dict(**extra, levels=[room['levels'].get(member, 0) for member in room['players']],
                     own_seat=7 + room['players'].index(uid), host_seat=7 + room['players'].index(room['host']),
                     names=[room['names'].get(member, '') for member in room['players']])
 
@@ -227,13 +353,48 @@ def router(transport, verify=None):
     async def leave_seat(r: SeatVisit, uid=Depends(player)):
         room = rooms.get(r.session_id)
         if (room and uid in room['members'] and uid != room['host'] and r.visit
-                and room['visits'].get(uid) == r.visit and not room['votes']):
+                and room['visits'].get(uid) == r.visit and not room['votes']
+                and ('team_round' not in room or room['team_round'].choice is None)):
             release_guest(room, uid)
         return {}
+
+    def budget_available(uid):
+        attempts[:] = [(t, u) for t, u in attempts if time.monotonic() - t < 86400]
+        return len(attempts) < 24 and sum(u == uid for _, u in attempts) < 8
+
+    async def prefetch(room, g, team):
+        try:
+            async with generation:
+                team.check_timeout()
+                if team.choice is not None or room.get('team_round') is not team:
+                    return
+                if not enabled() or not budget_available(room['host']):
+                    team.extra = 'limited'
+                    return
+                attempts.append((time.monotonic(), room['host']))
+                team.extra_lines = await generate_extra(g, team.stop)
+                team.check_timeout()
+                if team.choice is not None:
+                    return
+                team.extra = 'ready'
+                if team.requested:
+                    team.advance_turn(g)
+        except game.ExtraCancelled:
+            return
+        except Exception as exc:
+            game.LOGGER.warning("Extra clues unavailable: %s", type(exc).__name__)
+            team.extra = 'failed'
+        finally:
+            if team.requested:
+                team.requested = False
+                team.deadline = time.monotonic() + VOTING_SECONDS
 
     @api.post('/start')
     async def start(r: game.StartRequest, uid=Depends(player)):
         room = access(r, uid, True)
+        room['uploaded_until'] = 0
+        if room.get('uploading') or (room['team'] and 'data' in room):
+            raise HTTPException(409, '진행 중인 방입니다.')
         if not enabled():
             raise HTTPException(503, '무료 AI 이용 설정을 확인할 때까지 새 게임 생성이 중단됩니다.')
         if generation.locked():
@@ -242,8 +403,7 @@ def router(transport, verify=None):
             raise HTTPException(409, '시작할 PDF를 먼저 선택해 주세요.')
         if 'data' in room and len(room['members']) > 1 and not room['ready'].is_set():
             raise HTTPException(409, '현재 방의 투표를 먼저 마쳐 주세요.')
-        attempts[:] = [(t,u) for t,u in attempts if time.monotonic()-t < 86400]
-        if len(attempts) >= 24 or sum(u==uid for _,u in attempts) >= 8:
+        if not budget_available(uid):
             raise HTTPException(429, '오늘의 AI 생성 한도에 도달했습니다.')
         async with generation:
             attempts.append((time.monotonic(), uid))
@@ -258,7 +418,10 @@ def router(transport, verify=None):
                     release_guest(room, member)
             else:
                 prune_waiting(room)
-            room.update(chat=[], sent={}, data=data, votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
+            room.update(chat=[], chat_revision=0, sent={}, data=data, votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
+            if room['team']:
+                room['team_round'] = TeamRound()
+                data['turn'] = 1
             return dict(data, code=room['code'])
 
     @api.post('/join')
@@ -266,10 +429,13 @@ def router(transport, verify=None):
         for sid, room in rooms.items():
             if room['code'] != r.code.upper():
                 continue
+            if room['team'] != r.team:
+                raise HTTPException(409, '두 참가자 모두 같은 버전의 라이어룸을 사용해 주세요.')
             if 'data' not in room:
                 prune_waiting(room)
             if uid not in room['members']:
-                if room['votes']:
+                if room['votes'] or ('team_round' in room and (
+                        room['team_round'].deadline is not None or room['team_round'].extra != 'none')):
                     raise HTTPException(409, '투표가 시작되어 참가할 수 없습니다.')
                 slot = available_slot(room, seat)
                 room['players'][slot] = uid
@@ -281,21 +447,34 @@ def router(transport, verify=None):
             if 'data' not in room:
                 if uid != room['host']:
                     room['seen'][uid] = time.monotonic()
-                return dict(waiting=True, code=room['code'], session_id=sid, guest=uid != room['host'])
+                preparing = bool(room.get('uploading') or room.get('starting')
+                                 or room.get('uploaded_until', 0) > time.monotonic())
+                return dict(waiting=True, preparing=preparing, code=room['code'], session_id=sid, guest=uid != room['host'])
             g = game.active_round(game.get_session(sid), room['data']['round_id'])
+            if room['team']:
+                state = room['team_round'].snapshot(room, uid, g, 0)
+                return dict(room['data'] | state, session_id=sid, code=room['code'],
+                            guest=uid != room['host'], previous_lines=g.lines if state['turn'] == 2 else [])
             return dict(room['data'], session_id=sid, progress=g.progress,
                         code=room['code'], guest=uid != room['host'])
         raise HTTPException(404, '방 코드를 확인해 주세요.')
 
     @api.post('/state')
-    async def state(r: game.RoundRequest, uid=Depends(player)):
+    async def state(r: TeamRequest, uid=Depends(player)):
         room = access(r, uid)
         g = game.get_session(r.session_id).game
+        if room['team']:
+            return room['team_round'].snapshot(room, uid, g, r.turn)
         return dict(progress=g.progress, done=g.progress==7, chat='\n'.join(room['chat']))
 
     @api.post('/chat')
     async def chat(r: Message, uid=Depends(player)):
         room = access(r, uid)
+        if room['team']:
+            team = room['team_round']
+            team.check_timeout()
+            if team.choice is not None:
+                raise HTTPException(409, '토론이 끝났습니다.')
         text = ' '.join(r.text.split())
         if not text or not text.isprintable():
             raise HTTPException(400, '보낼 내용을 확인해 주세요.')
@@ -304,21 +483,68 @@ def router(transport, verify=None):
             raise HTTPException(429, '잠시 후 보내 주세요.')
         room['sent'][uid] = now
         who = '방장' if uid==room['host'] else room['names'][uid]
+        room['chat_revision'] += 1
         room['chat'].insert(0, f'{who} · {text}')
         del room['chat'][12:]
         return await state(r, uid)
 
     @api.post('/next')
-    async def advance(r: game.TurnRequest, uid=Depends(player)):
-        access(r, uid, True)
-        return game.next_turn(r)
+    async def advance(r: Advance, uid=Depends(player)):
+        room = access(r, uid, True)
+        if not room['team']:
+            return game.next_turn(r)
+        team = room['team_round']
+        if r.turn != team.turn or team.requested or team.choice is not None:
+            raise HTTPException(409, '현재 발언 순서를 확인해 주세요.')
+        game.next_turn(r)
+        g = game.get_session(r.session_id).game
+        if g.progress == 7 and team.deadline is None:
+            team.deadline = time.monotonic() + VOTING_SECONDS
+            asyncio.get_running_loop().call_later(VOTING_SECONDS, team.check_timeout)
+            if team.turn == 1:
+                team.extra = 'loading'
+                team.task = asyncio.create_task(prefetch(room, g, team))
+        return team.snapshot(room, uid, g, r.turn)
+
+    @api.post('/again')
+    async def again(r: TeamRequest, uid=Depends(player)):
+        room = access(r, uid, True)
+        team = room.get('team_round')
+        g = game.get_session(r.session_id).game
+        if not team or g.progress != 7 or team.turn != 1 or r.turn != 1:
+            raise HTTPException(409, '첫 토론에서 한 번만 가능합니다.')
+        team.check_timeout()
+        if team.choice is not None or team.extra not in ('ready', 'loading'):
+            raise HTTPException(409, '추가 발언을 사용할 수 없습니다.')
+        if team.extra == 'ready':
+            team.advance_turn(g)
+        else:
+            team.requested = True
+            team.deadline = None
+        return team.snapshot(room, uid, g, r.turn)
+
+    def team_choice(room, uid, g, r):
+        team = room['team_round']
+        if uid != room['host']:
+            raise HTTPException(403, '방장만 라이어를 지목할 수 있습니다.')
+        if team.turn != r.turn or team.requested:
+            raise HTTPException(409, '현재 토론을 확인해 주세요.')
+        team.check_timeout()
+        if team.choice is None:
+            team.choice = r.candidate
+            team.stop.set()
+        for member in room['members']:
+            team.save_reward(room, member, g)
+        return team.result(g, room['rewards'].get(uid))
 
     @api.post('/vote')
-    async def vote(r: game.VoteRequest, uid=Depends(player)):
+    async def vote(r: Choice, uid=Depends(player)):
         room = access(r, uid)
         g = game.get_session(r.session_id).game
         if g.progress != 7:
-            raise HTTPException(409, '발언을 모두 듣고 투표해 주세요.')
+            raise HTTPException(409, '발언을 모두 듣고 지목해 주세요.')
+        if room['team']:
+            return team_choice(room, uid, g, r)
         votes, ready = room['votes'], room['ready']
         now = time.monotonic()
         deadline = room['voting_until'] or now + VOTING_SECONDS

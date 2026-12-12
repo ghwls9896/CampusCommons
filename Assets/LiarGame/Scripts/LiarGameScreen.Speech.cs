@@ -14,6 +14,7 @@ namespace CampusCommons.LiarGame
         private RectTransform speechPanel;
         private RectTransform speechCanvas;
         private ScrollRect speechScroll;
+        private LiarSpeechTail speechTail;
         private TMP_Text speechName;
         private TMP_Text speechText;
         private TMP_Text speechScrollHint;
@@ -30,6 +31,13 @@ namespace CampusCommons.LiarGame
             var border = speechPanel.gameObject.AddComponent<Outline>();
             border.effectColor = Line;
             border.effectDistance = new Vector2(2f, -2f);
+
+            var tail = NewUI("Speaker pointer", speechPanel);
+            speechTail = tail.AddComponent<LiarSpeechTail>();
+            speechTail.color = Gold;
+            speechTail.raycastTarget = false;
+            SetBounds(Rect(tail), Vector2.right * .5f, Vector2.right * .5f);
+            Rect(tail).pivot = new Vector2(.5f, 1);
 
             speechName = Label(speechPanel, "", 23, Gold, FontStyles.Bold);
             speechName.margin = Vector4.zero;
@@ -59,6 +67,7 @@ namespace CampusCommons.LiarGame
         private void ShowSpeechBubble(int speaker, string name, string text)
         {
             speechSpeaker = speaker;
+            stage.MarkNpc(speaker);
             speechName.text = name;
             speechText.text = text;
             speechPanel.gameObject.SetActive(true);
@@ -94,7 +103,8 @@ namespace CampusCommons.LiarGame
             float stackPadding = speechScroll.content.GetComponent<VerticalLayoutGroup>().padding.vertical;
             float topPadding = -scrollRect.offsetMax.y;
             float fullHeight = topPadding + preferredHeight + stackPadding + SpeechBottomPadding;
-            float maximumHeight = Mathf.Min(280f, canvasSize.y - SpeechTopInset - SpeechEdge);
+            float space = canvasSize.y * (1f - stage.GetSpeechAnchor(speechSpeaker).y) - SpeechTopInset - 34f;
+            float maximumHeight = Mathf.Clamp(space, 142f, 260f);
             bool overflow = fullHeight > maximumHeight;
 
             speechPanel.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Min(fullHeight, maximumHeight));
@@ -116,9 +126,47 @@ namespace CampusCommons.LiarGame
             float halfWidth = speechPanel.rect.width * .5f;
             float x = Mathf.Clamp(bounds.xMin + anchor.x * bounds.width,
                 bounds.xMin + SpeechEdge + halfWidth, bounds.xMax - SpeechEdge - halfWidth);
-            float y = Mathf.Clamp(bounds.yMin + anchor.y * bounds.height - 20f,
-                bounds.yMin + SpeechEdge, bounds.yMax - SpeechTopInset - speechPanel.rect.height);
+            float headX = bounds.xMin + anchor.x * bounds.width;
+            float headY = bounds.yMin + anchor.y * bounds.height;
+            // Keep the card clear of other heads when the speaker is close to the camera.
+            float above = headY + 34;
+            for (int i = 0; i < 6; i++)
+            {
+                if (i == speechSpeaker) continue;
+                Vector2 other = stage.GetSpeechAnchor(i);
+                if (Mathf.Abs(bounds.xMin + other.x * bounds.width - x) < halfWidth + 48)
+                    above = Mathf.Max(above, bounds.yMin + other.y * bounds.height + 14);
+            }
+            float y = Mathf.Max(headY + 18, Mathf.Min(above, bounds.yMax - SpeechTopInset - speechPanel.rect.height));
             speechPanel.anchoredPosition = new Vector2(x, y);
+            float baseX = Mathf.Clamp(headX - x, -halfWidth + 30, halfWidth - 30);
+            speechTail.Point(baseX, headX - x - baseX, y - headY - 4);
+        }
+    }
+
+    [RequireComponent(typeof(CanvasRenderer))]
+    internal sealed class LiarSpeechTail : MaskableGraphic
+    {
+        private float offset;
+
+        public LiarSpeechTail() => useLegacyMeshGeneration = false;
+
+        internal void Point(float origin, float end, float height)
+        {
+            rectTransform.anchoredPosition = new Vector2(origin, 1);
+            rectTransform.sizeDelta = new Vector2(34, height);
+            if (Mathf.Approximately(end, offset)) return;
+            offset = end;
+            SetVerticesDirty();
+        }
+
+        protected override void OnPopulateMesh(VertexHelper mesh)
+        {
+            mesh.Clear();
+            mesh.AddVert(new Vector3(-17, 0), color, Vector2.zero);
+            mesh.AddVert(new Vector3(17, 0), color, Vector2.zero);
+            mesh.AddVert(new Vector3(offset, -rectTransform.rect.height), color, Vector2.zero);
+            mesh.AddTriangle(0, 1, 2);
         }
     }
 }
