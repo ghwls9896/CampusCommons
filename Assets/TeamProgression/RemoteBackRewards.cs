@@ -7,26 +7,23 @@ namespace CampusCommons.TeamProgression
     {
         LevelCosmeticVisuals main;
         CharacterCosmeticEvolution details;
-        BackReward equipped;
+        LevelReward equipped;
         Transform capeAnchor;
         Vector3 standingPosition, standingScale;
         float seatBlend;
         bool seated;
 
-        internal void Apply(int mask, bool sitting)
+        internal void Apply(int mask, bool sitting, Transform rig)
         {
             seated = sitting;
-            var next = (BackReward)mask;
+            var next = (LevelReward)mask;
             if (next == equipped) return;
             equipped = next;
             if (!main) main = gameObject.AddComponent<LevelCosmeticVisuals>();
             if (!details) details = gameObject.AddComponent<CharacterCosmeticEvolution>();
 
-            bool cape = (next & BackReward.Cape) != 0;
-            bool final = (next & BackReward.FinalWings) != 0;
-            main.ShowRemote(cape, final);
-            details.ShowRemote(cape && (next & BackReward.Emblem) != 0,
-                !final && (next & BackReward.SmallWings) != 0, final);
+            main.ShowRemote(next);
+            details.ShowRemote(next, rig);
             if (!capeAnchor && main.CapeAnchor)
             {
                 capeAnchor = main.CapeAnchor;
@@ -39,8 +36,8 @@ namespace CampusCommons.TeamProgression
         void LateUpdate()
         {
             main.AnimateEffects();
-            details.AnimateCrown(Time.time);
-            if (capeAnchor && (equipped & BackReward.Cape) != 0)
+            details.AnimateEffects(transform.position, true);
+            if (capeAnchor && (equipped & LevelReward.Cape) != 0)
                 CapeSeatClearance.ApplyRemotePose(capeAnchor, standingPosition, standingScale, ref seatBlend, seated);
         }
     }

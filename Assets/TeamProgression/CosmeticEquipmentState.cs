@@ -1,21 +1,21 @@
+using System;
+using System.Threading.Tasks;
 using CampusCommons.Account;
 using UnityEngine;
 
 namespace CampusCommons.TeamProgression
 {
     [System.Flags]
-    internal enum BackReward
+    internal enum LevelReward
     {
-        Cape = 1 << (10 - CosmeticEquipmentState.FirstRewardLevel),
-        Emblem = 1 << (11 - CosmeticEquipmentState.FirstRewardLevel),
-        SmallWings = 1 << (14 - CosmeticEquipmentState.FirstRewardLevel),
-        FinalWings = 1 << (15 - CosmeticEquipmentState.FirstRewardLevel)
+        Aura = 1, Cuffs = 2, CyanDust = 4, Trail = 8, Crystals = 16, Cape = 32,
+        Emblem = 64, Sigils = 128, GoldDust = 256, SmallWings = 512, FinalWings = 1024
     }
 
     /// <summary>
     /// Lv.5-15 cosmetics are owned according to the authenticated, server-read level.
     /// Each level grants exactly one distinct inventory entry. Nothing auto-equips.
-    /// Equipment preferences are saved per account on this device. The lobby shares the equipped back rewards.
+    /// Equipment changes use the signed-in account and the server profile version.
     /// </summary>
     [DefaultExecutionOrder(-100)]
     public sealed class CosmeticEquipmentState : MonoBehaviour
@@ -28,6 +28,7 @@ namespace CampusCommons.TeamProgression
 
         private string currentUserId;
         private int accountLevel;
+        private Task pendingSave;
         private int equippedMask;
         private int editorPreviewMask;
         private bool editorPreviewActive;
@@ -81,7 +82,7 @@ namespace CampusCommons.TeamProgression
             return level >= FirstRewardLevel && level <= LastRewardLevel;
         }
 
-        private static int RewardBit(int level)
+        internal static int RewardBit(int level)
         {
             return 1 << (level - FirstRewardLevel);
         }
@@ -91,14 +92,10 @@ namespace CampusCommons.TeamProgression
             return ValidReward(level) ? Names[level - FirstRewardLevel] : "";
         }
 
-        private static string PreferenceKey(string userId)
-        {
-            return "CampusCommons.CosmeticEquipment.v1." + userId;
-        }
-
         private void ClearSession()
         {
             currentUserId = null;
+            pendingSave = null;
             accountLevel = 0;
             equippedMask = 0;
             editorPreviewMask = 0;
@@ -125,13 +122,13 @@ namespace CampusCommons.TeamProgression
             {
                 currentUserId = unlocks.CurrentUserId;
                 accountLevel = 0; // Do not compare levels across different accounts.
-                equippedMask = PlayerPrefs.GetInt(PreferenceKey(currentUserId), 0);
+                pendingSave = null;
                 editorPreviewMask = 0;
                 editorPreviewActive = false;
                 Feedback = "레벨 보상을 확인한 후 우클릭하여 장착하세요.";
             }
 
-            // Ownership is always derived from the verified level, never PlayerPrefs.
+            equippedMask = gate.Session.Profile.equipped_mask;
             int latestLevel = Mathf.Clamp(unlocks.CurrentLevel, 1, 15);
             if (accountLevel > 0 && latestLevel > accountLevel)
             {
@@ -180,15 +177,22 @@ namespace CampusCommons.TeamProgression
             }
         }
 
-        internal int SharedBackRewards
+        internal int FinaleRewards
         {
             get
             {
                 SyncAccount();
-                // A preview uses a separate mask. Only saved equipment from the signed-in account is shared.
-                int unlocked = (1 << Mathf.Clamp(accountLevel - FirstRewardLevel + 1, 0, RewardCount)) - 1;
-                return equippedMask & unlocked & (int)(BackReward.Cape | BackReward.Emblem |
-                    BackReward.SmallWings | BackReward.FinalWings);
+                int unlocked = (1 << Mathf.Clamp(accountLevel - 4, 0, RewardCount)) - 1;
+                return currentUserId == null ? 0 : equippedMask & unlocked;
+            }
+        }
+
+        internal LevelReward VisibleRewards
+        {
+            get
+            {
+                int unlocked = (1 << Mathf.Clamp(AvailableLevel - FirstRewardLevel + 1, 0, RewardCount)) - 1;
+                return (LevelReward)((editorPreviewActive ? editorPreviewMask : equippedMask) & unlocked);
             }
         }
 
@@ -238,6 +242,15 @@ namespace CampusCommons.TeamProgression
                 return false;
             }
 
+            if (!editorPreviewActive)
+            {
+                if (pendingSave != null && !pendingSave.IsCompleted) return false;
+                var session = AccountGate.Instance.Session;
+                Feedback = "장착 상태 저장 중…";
+                pendingSave = SaveAsync(session, rewardLevel, willEquip);
+                return true;
+            }
+
             if (willEquip)
             {
                 mask |= bit;
@@ -252,20 +265,40 @@ namespace CampusCommons.TeamProgression
                 if (rewardLevel == 10) mask &= ~RewardBit(11);
             }
 
-            if (editorPreviewActive)
-            {
-                editorPreviewMask = mask;
-            }
-            else
-            {
-                equippedMask = mask;
-                PlayerPrefs.SetInt(PreferenceKey(currentUserId), equippedMask);
-                PlayerPrefs.Save();
-            }
+            editorPreviewMask = mask;
 
             Feedback = "Lv." + rewardLevel + " " + RewardName(rewardLevel) +
                 (willEquip ? " 장착 완료" : " 장착 해제");
             return true;
+        }
+
+        private async Task SaveAsync(AccountSession session, int level, bool equipped)
+        {
+            var owner = session.UserId;
+            string feedback;
+            try
+            {
+                await session.EquipRewardAsync(level, equipped, session.Profile.equipment_version);
+                feedback = RewardName(level) + (equipped ? " 장착 완료" : " 장착 해제");
+            }
+            catch (OperationCanceledException) { return; }
+            catch (AccountException)
+            {
+                // A concurrent edit or lost response requires a fresh version before retrying.
+                if (session.UserId != owner || !session.IsAuthenticated) return;
+                try
+                {
+                    await session.ReadProfileAsync();
+                    feedback = "계정의 최신 장착 상태를 불러왔습니다. 변경하려면 다시 우클릭하세요.";
+                }
+                catch (OperationCanceledException) { return; }
+                catch (AccountException) { feedback = "장착 상태를 확인할 수 없습니다. 연결 후 다시 시도하세요."; }
+            }
+            if (this && AccountGate.Instance && AccountGate.Instance.Session == session && session.UserId == owner)
+            {
+                SyncAccount();
+                Feedback = feedback;
+            }
         }
 
         private void OnDestroy()

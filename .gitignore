@@ -29,6 +29,7 @@
 .env.*
 !.env.example
 backend/*.pdf
+**/.game-rewards/
 
 # Operator-provided quiz endpoint and demo access code; never commit live values.
 /Assets/QuizRoom/Resources/QuizConnection.json

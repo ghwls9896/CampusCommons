@@ -23,6 +23,7 @@ namespace CampusCommons.Quiz
         CancellationTokenSource visit;
         QuizDuelState state;
         string ticket, accountId;
+        string coinReceiptLabel;
         bool acting;
         int actionVersion;
         double receivedAt;
@@ -126,6 +127,11 @@ namespace CampusCommons.Quiz
             {
                 int slot = participant.slot;
                 if (slot < 0 || slot >= chairs.Length || finale.HasActor(slot)) continue;
+                if (participant.look?.version == 1)
+                {
+                    finale.CaptureEquipped(slot, player.transform.Find("Student character"), participant);
+                    continue;
+                }
                 Transform source = slot == state.self_slot ? player.transform.Find("Student character") :
                     lobby && chairs[slot] ? lobby.QuizSeatVisual(chairs[slot].transform.position, participant.nickname) : null;
                 if (source) finale.Capture(slot, source, participant);
@@ -244,6 +250,7 @@ namespace CampusCommons.Quiz
         void Apply(QuizDuelState latest)
         {
             bool newRound = state == null || latest.round_id != state.round_id;
+            if (newRound) coinReceiptLabel = null;
             if (newRound || (latest.phase != "results" && latest.phase != "grading" && finale != null))
             {
                 ClearFinale();
@@ -260,12 +267,36 @@ namespace CampusCommons.Quiz
             if (state == null || state.message != latest.message || state.can_upload != latest.can_upload ||
                 state.DifficultyLabel != latest.DifficultyLabel || state.Self.ready != latest.Self.ready ||
                 state.players.Length != latest.players.Length) boardDirty = true;
+            if (latest.phase == "results" && latest.results != null)
+                foreach (var row in latest.results)
+                {
+                    var prior = state?.results == null || newRound ? null : Array.Find(state.results, r => r.slot == row.slot);
+                    if (prior?.reward_status == row.reward_status) continue;
+                    boardDirty = true;
+                    if (row.slot == latest.self_slot && row.reward_status == "confirmed")
+                    {
+                        _ = AccountGate.Instance?.Session?.RefreshRewardProfileAsync(accountId);
+                        _ = ShowRoundCoins(latest.round_id, accountId);
+                    }
+                }
             if (newRound || latest.phase == "waiting" || latest.phase == "playing")
                 ClearPdf();
             state = latest;
             if (picker != null && (newRound || !latest.can_upload || (latest.Self.ready && latest.phase != "error")))
                 CancelPicker();
             receivedAt = Time.realtimeSinceStartupAsDouble;
+        }
+
+        async Task ShowRoundCoins(string roundId, string owner)
+        {
+            var session = AccountGate.Instance?.Session;
+            if (session == null) return;
+            // Apply installs the new board state before the receipt is rendered.
+            await Task.Yield();
+            int? amount = await session.ReadRoundCoinsAsync(owner, "quiz", roundId);
+            if (!this || state?.round_id != roundId || accountId != owner || session.UserId != owner) return;
+            coinReceiptLabel = amount.HasValue ? $"코인 +{amount.Value}" : "코인은 상점 잔액에서 확인";
+            boardDirty = true;
         }
 
         void ClearPdf()
@@ -336,7 +367,9 @@ namespace CampusCommons.Quiz
             acting = true; actionVersion++; notice = "";
             try
             {
-                var latest = await QuizDuelApi.Request(ticket, HttpMethod.Post, path, payload, contentType, ct);
+                var look = contentType == "application/pdf"
+                    ? QuizFinaleLook.Capture(player.transform.Find("Student character")) : null;
+                var latest = await QuizDuelApi.Request(ticket, HttpMethod.Post, path, payload, contentType, ct, look);
                 ct.ThrowIfCancellationRequested();
                 Apply(latest);
             }
@@ -591,11 +624,11 @@ namespace CampusCommons.Quiz
             if (state.Self.ready && state.phase != "error")
             {
                 theme.Line("내 PDF 제출 완료", 32, true);
-                theme.Line("상대가 PDF를 제출하면 두 사람의 문제를 준비합니다.");
+                theme.Line("두 사람의 문제가 모두 준비되면 대결이 시작됩니다.");
                 return;
             }
             theme.Line("공부한 PDF 선택", 32, true);
-            theme.Line(state.DifficultyLabel + "  ·  각자 자기 PDF로 3문제를 풉니다.", 21);
+            theme.Line("선택한 페이지와 답안을 Google Gemini 무료 서비스로 보내 3문제를 출제·채점합니다.", 21);
             actions.Add(theme.ActionButton(documentBytes == null ? "PDF 선택하기" : "다른 PDF 선택하기", ChoosePdf));
             if (documentBytes == null) return;
             theme.Line(document.Name + "  ·  " + document.SizeLabel);
@@ -653,6 +686,13 @@ namespace CampusCommons.Quiz
                 string score = weighted ? Score(result.earned_points, result.max_points) : Score(result.score, 30);
                 theme.Line((result.slot == state.self_slot ? "나  " : "상대  ") + result.nickname +
                     "   ·   " + score + (weighted ? "   ·   경기 XP " + result.xp : ""), 25, true, true);
+                if (result.slot == state.self_slot)
+                {
+                    if (result.reward_status == "confirmed")
+                        theme.Line($"계정 경험치 +{result.account_xp} XP · {coinReceiptLabel ?? "코인 확인 중…"}", 22, true);
+                    else if (result.reward_status == "pending") theme.Line("계정 경험치 지급 확인 중…", 22);
+                    else if (result.reward_status == "unconfirmed") theme.Line("계정 경험치 지급 여부를 확인하지 못했습니다.", 22);
+                }
                 string accuracy = weighted ? $"종합 정확도 {result.accuracy_percent:0.00}%" :
                     $"정답률 {result.accuracy:0.#}% ({result.correct}/3)";
                 theme.Line(accuracy + "    ·    풀이 시간 " + Duration(result.elapsed_ms), 22);

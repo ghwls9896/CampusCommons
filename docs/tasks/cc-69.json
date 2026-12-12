@@ -1,0 +1,23 @@
+{
+  "id": "cc-69",
+  "title": "퀴즈와 탈출방 Gemini 병렬 출제",
+  "owner": "HIGHCHOI",
+  "branch": "feat/cc-69-gemini-rooms",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/69",
+  "scope": [
+    "backend/",
+    "Assets/StudyImmersive/Scripts/",
+    "Assets/Account/Scripts/EscapeQuizSession.cs",
+    "Assets/Account/Scripts/EscapeQuizSession.cs.meta",
+    "Assets/QuizRoom/Scripts/"
+  ],
+  "shared_files": [
+    "backend/app.py",
+    "Assets/StudyImmersive/Scripts/EscapeGame.cs"
+  ],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 컴파일",
+    "해당 룸의 진입/동작/퇴장 검사"
+  ]
+}

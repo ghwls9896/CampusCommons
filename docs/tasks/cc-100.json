@@ -1,0 +1,24 @@
+{
+  "id": "cc-100",
+  "title": "퀴즈 대결 두 좌석의 승패 연출과 장착 외형 동기화",
+  "owner": "HIGHCHOI",
+  "branch": "fix/cc-100-quiz-portraits",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/100",
+  "scope": [
+    "Assets/QuizRoom/",
+    "Assets/TeamProgression/CharacterCosmeticEvolution.cs",
+    "Assets/TeamProgression/CosmeticEquipmentState.cs",
+    "Assets/TeamProgression/LevelCosmeticVisuals.cs",
+    "Assets/TeamProgression/RemoteBackRewards.cs",
+    "Assets/TeamShop/StyleShopRuntime.cs",
+    "Assets/TeamShop/StyleShopEffects.cs",
+    "backend/duel.py",
+    "backend/tests/test_duel.py"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity Play Mode, two viewer seats for each result with basic and dressed avatars",
+    "Backend pytest, including two-player result and equipment retention"
+  ]
+}

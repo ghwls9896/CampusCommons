@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using CampusCommons.GrandLibrary;
 using CampusCommons.TeamProgression;
+using CampusCommons.TeamShop;
 using CampusCommons.Webcam;
 using UnityEngine;
 
@@ -163,7 +164,7 @@ namespace CampusCommons.Multiplayer
             lastSampleTime = -1;
         }
 
-        sealed class RemoteAvatar
+        internal sealed class RemoteAvatar
         {
             readonly Transform root;
             readonly StudyAvatarPresentation study;
@@ -177,6 +178,7 @@ namespace CampusCommons.Multiplayer
             readonly LobbyAvatarStyle style;
             LobbyAppearance appliedAppearance;
             RemoteBackRewards backRewards;
+            StyleShopEffects shopEffects;
             Animator rig;
             Transform[] seatBones;
             Quaternion[] standingPose;
@@ -249,7 +251,8 @@ namespace CampusCommons.Multiplayer
                 foreach (Transform part in source)
                 {
                     // The viewer's procedural inventory meshes can be inactive or in editor preview.
-                    if (part.name == LevelCosmeticVisuals.RootName || part.name == CharacterCosmeticEvolution.RootName) continue;
+                    if (part.name == LevelCosmeticVisuals.RootName || part.name == CharacterCosmeticEvolution.RootName ||
+                        part.name == StyleShopEffects.RootName) continue;
                     var joint = new GameObject(part.name).transform;
                     joint.SetParent(destination, false);
                     joint.localPosition = part.localPosition;
@@ -281,11 +284,15 @@ namespace CampusCommons.Multiplayer
                 }
                 if (!backRewards && peer.back_rewards != 0)
                 {
-                    var host = new GameObject("Back rewards");
+                    var host = new GameObject("Level rewards");
                     host.transform.SetParent(root, false);
                     backRewards = host.AddComponent<RemoteBackRewards>();
                 }
-                if (backRewards) backRewards.Apply(peer.back_rewards, sitting);
+                if (backRewards) backRewards.Apply(peer.back_rewards, sitting, visual ? visual : root);
+                int fx = peer.shop_fx_mask;
+                if (fx != 0 && shopEffects == null)
+                    shopEffects = new StyleShopEffects(root, root.gameObject.layer);
+                shopEffects?.ApplyMask(fx);
                 study.Present(seat && seat.GetComponentInParent<StudySeatGroup>() ? seat : null, peer.study_activity);
                 if (seated == sitting) return;
                 seated = sitting;
@@ -308,6 +315,7 @@ namespace CampusCommons.Multiplayer
             {
                 root.SetPositionAndRotation(Vector3.Lerp(root.position, target, blend),
                     Quaternion.Slerp(root.rotation, rotation, blend));
+                shopEffects?.Animate(Time.unscaledTime);
                 bool moving = motion != "idle";
                 bool running = motion == "run";
                 if (animation)
@@ -329,6 +337,7 @@ namespace CampusCommons.Multiplayer
 
             public void Remove()
             {
+                shopEffects?.Destroy();
                 if (!root) return;
                 root.gameObject.SetActive(false);
                 Object.Destroy(root.gameObject);

@@ -1,8 +1,12 @@
 """One two-seat quiz table per Uvicorn worker. Documents and tickets only live in RAM."""
 import asyncio
+import base64
+import binascii
 from dataclasses import dataclass, field
+import hashlib
 import math
 import secrets
+import sqlite3
 import time
 
 import httpx
@@ -10,12 +14,36 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from lobby import Account, LobbyClose, read_account
+from hosted_quiz import OregonQuiz
+from lobby import Appearance, Account, LobbyClose, read_account
+from progression import RoundReward
 from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
+
+
+class FinaleLook(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    version: int = Field(ge=1, le=1)
+    outfit: Appearance
+    rewards: int = Field(ge=0, le=2047)
+    shop_effects: int = Field(ge=0, le=15)
+
+
+def finale_look(request, level):
+    encoded = request.headers.get('x-quiz-look')
+    if encoded is None:
+        return None
+    try:
+        if len(encoded) > 3072:
+            raise ValueError('oversized look')
+        look = FinaleLook.model_validate_json(base64.b64decode(encoded, validate=True))
+    except (ValueError, binascii.Error) as exc:
+        raise QuizError('invalid_look', '캐릭터 외형을 확인할 수 없습니다.', 422) from exc
+    look.rewards &= (1 << max(0, min(11, level - 4))) - 1
+    return look.model_dump()
 
 
 class Answer(BaseModel):
@@ -42,9 +70,11 @@ class Seat:
 @dataclass
 class Sheet:
     pdf: bytes | None = None
+    digest: bytes = b''
     applied_level: int | None = None
     pages: int = 0
     first_page: int = 1
+    generating: asyncio.Task | None = None
     uploading: bool = False
     questions: list = field(default_factory=list)
     answers: list = field(default_factory=list)
@@ -84,6 +114,10 @@ class Round:
         self.message = ''
         self.failed_at = ''
         self.results = []
+        self.looks = {}
+        self.final_players = []
+        self.results_started = None
+        self.rewards = []
         self.target_level = 0
         self.job = None
 
@@ -126,6 +160,9 @@ class Duel:
         if self.round.phase == 'results' and self.seats:
             # The second reader keeps the final comparison even if the winner exits first.
             return
+        for sheet in self.round.sheets:
+            if sheet.generating:
+                sheet.generating.cancel()
         if self.round.job:
             self.round.job.cancel()
         self.round = Round()
@@ -146,6 +183,8 @@ class Duel:
         seat = Seat(slot, account)
         self.seats[slot] = seat
         self.touch(seat)
+        if isinstance(self.hosted_quiz, OregonQuiz):
+            self.hosted_quiz.wake_on_entry()
         if len(self.seats) == 2:
             self.round.phase = 'upload'
             self.round.target_level = (sum(s.account.level for s in self.seats.values()) + 1) // 2
@@ -183,15 +222,19 @@ class Duel:
             if all(len(sheet.answers) == 3 for sheet in rd.sheets):
                 self.start_job('grading')
 
+    def players(self, rd):
+        return [
+            {'slot': s.slot, 'nickname': s.account.nickname, 'level': s.account.level,
+             'look': rd.looks.get(s.slot),
+             'ready': rd.sheets[s.slot].ready, 'finished': len(rd.sheets[s.slot].answers) == 3}
+            for s in sorted(self.seats.values(), key=lambda x: x.slot)
+        ]
+
     def state(self, seat):
         self.update()
         rd = self.round
         me = rd.sheets[seat.slot]
-        players = [
-            {'slot': s.slot, 'nickname': s.account.nickname, 'level': s.account.level,
-             'ready': rd.sheets[s.slot].ready, 'finished': len(rd.sheets[s.slot].answers) == 3}
-            for s in sorted(self.seats.values(), key=lambda x: x.slot)
-        ]
+        players = rd.final_players or self.players(rd)
         phase, question, remain = rd.phase, None, 0
         if phase == 'playing':
             index = len(me.answers)
@@ -215,8 +258,9 @@ class Duel:
                 difficulty_mode = 'pending'
             elif any(sheet.applied_level is None for sheet in rd.sheets):
                 difficulty_mode = 'standard'
-        return {'difficulty_mode': difficulty_mode, 'phase': phase, 'round_id': rd.id, 'self_slot': seat.slot, 'players': players, 'review': review,
-                'question': question, 'remaining_ms': remain, 'results': rd.results,
+        elapsed = 0 if rd.results_started is None else round((time.monotonic() - rd.results_started) * 1000)
+        return {'results_elapsed_ms': elapsed, 'difficulty_mode': difficulty_mode, 'phase': phase, 'round_id': rd.id, 'self_slot': seat.slot, 'players': players, 'review': review,
+                'question': question, 'remaining_ms': remain, 'results': [dict(row, **reward.fields()) for row, reward in zip(rd.results, rd.rewards)] if phase == 'results' else [],
                 'message': rd.message, 'target_level': rd.target_level,
                 'can_upload': rd.phase == 'upload' or (rd.phase == 'error' and rd.failed_at == 'generating')}
 
@@ -236,35 +280,58 @@ class Duel:
         rd.message = rd.failed_at = ''
         rd.job = asyncio.create_task(self.run_job(rd, phase))
 
-    async def run_job(self, rd, phase):
+    async def generate_sheet(self, rd, sheet):
         try:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
             async with self.worker, httpx.AsyncClient() as client:
+                self.use_budget()
+                timeout = self.settings.generation_timeout + (90 if self.hosted_quiz else 0)
+                async with asyncio.timeout(timeout):
+                    if self.hosted_quiz:
+                        # If an older deployment produced the other set, keep both on
+                        # the same three standard stages, even during a Render rollout.
+                        other = next((s for s in rd.sheets if s.questions), None)
+                        target = other.applied_level if other else rd.target_level
+                        quiz = await self.hosted_quiz.generate(sheet.pdf, sheet.pages, client, target)
+                        sheet.applied_level = quiz.get('target_level')
+                        other = next((s for s in rd.sheets if s.questions), None)
+                        if other and sheet.applied_level != other.applied_level:
+                            raise QuizError('quiz_service_changed', '출제 중 서버 버전이 바뀌었습니다. 두 사람이 다시 착석해 주세요.', 503)
+                    else:
+                        quiz = await self.generator(sheet.pdf, sheet.pages, self.settings.api_key,
+                                                    self.settings.model, client, rd.target_level)
+                sheet.questions = [dict(q, source_page=q['source_page'] + sheet.first_page - 1)
+                                   for q in quiz['questions']]
+                sheet.pdf = None
+        except Exception as exc:
+            # The peer can still be selecting a file. Surface this attempt at the round barrier.
+            return exc
+
+    def schedule_sheet(self, rd, sheet):
+        if not sheet.questions and sheet.generating is None:
+            sheet.generating = asyncio.create_task(self.generate_sheet(rd, sheet))
+
+    async def run_job(self, rd, phase):
+        try:
+            if phase == 'generating':
                 for sheet in rd.sheets:
-                    if phase == 'generating' and not sheet.questions:
-                        self.use_budget()
-                        timeout = self.settings.generation_timeout + (90 if self.hosted_quiz else 0)
-                        async with asyncio.timeout(timeout):
-                            if self.hosted_quiz:
-                                # If an older deployment produced the other set, keep both on
-                                # the same three standard stages, even during a Render rollout.
-                                other = next((s for s in rd.sheets if s.questions), None)
-                                target = other.applied_level if other else rd.target_level
-                                quiz = await self.hosted_quiz.generate(sheet.pdf, sheet.pages, client, target)
-                                sheet.applied_level = quiz.get('target_level')
-                                if other and sheet.applied_level != other.applied_level:
-                                    raise QuizError('quiz_service_changed', '출제 중 서버 버전이 바뀌었습니다. 두 사람이 다시 착석해 주세요.', 503)
-                            else:
-                                quiz = await self.generator(sheet.pdf, sheet.pages, self.settings.api_key,
-                                                            self.settings.model, client, rd.target_level)
-                        sheet.questions = [dict(q, source_page=q['source_page'] + sheet.first_page - 1)
-                                           for q in quiz['questions']]
-                        sheet.pdf = None
-                    elif phase == 'grading' and not sheet.points:
-                        timeout = self.settings.grading_timeout + (90 if self.hosted_quiz else 0)
-                        async with asyncio.timeout(timeout):
+                    self.schedule_sheet(rd, sheet)
+                outcomes = await asyncio.gather(*(sheet.generating for sheet in rd.sheets
+                                                  if sheet.generating is not None))
+                for sheet in rd.sheets:
+                    sheet.generating = None
+            else:
+                async def grade(sheet, client):
+                    if not sheet.points:
+                        async with self.worker, asyncio.timeout(self.settings.grading_timeout + (90 if self.hosted_quiz else 0)):
                             sheet.points, sheet.accuracies, sheet.feedback = await self.score(sheet, client)
+                async with httpx.AsyncClient() as client:
+                    outcomes = await asyncio.gather(*(grade(sheet, client) for sheet in rd.sheets),
+                                                    return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
             if self.round is not rd:
                 return
             if phase == 'generating':
@@ -274,6 +341,17 @@ class Duel:
                 rd.phase = 'playing'
             else:
                 rd.results = [self.summary(self.seats[i], rd.sheets[i]) for i in range(2)]
+                # Older hosted generators used standard difficulty for both players.
+                level = 1 if self.hosted_quiz and rd.sheets[0].applied_level is None else rd.target_level
+                for i in range(len(rd.rewards), len(rd.results)):
+                    try:
+                        reward = RoundReward(self.seats[i].account.user_id, 'quiz', rd.id,
+                                             rd.results[i]['xp'], str(level), True)
+                    except (sqlite3.Error, OSError) as exc:
+                        raise QuizError('settlement_unavailable', '대결 결과를 저장하지 못했습니다. 다시 시도해 주세요.', 503) from exc
+                    rd.rewards.append(reward)
+                rd.final_players = self.players(rd)
+                rd.results_started = time.monotonic()
                 rd.phase = 'results'
         except asyncio.CancelledError:
             raise
@@ -359,6 +437,7 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
     table = Duel(settings, generator, grader, use_budget, worker, hosted_quiz)
     router = APIRouter(prefix='/v1/duel')
     no_store = {'Cache-Control': 'no-store'}
+    pdf_parser = asyncio.Semaphore(1)
 
     async def verified_account(request):
         try:
@@ -396,6 +475,7 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
     async def upload(request: Request, round_id: str, start_page: str | None = None, end_page: str | None = None):
         seat = table.identify(request)
         sheet = table.accept_upload(seat, round_id)
+        look = finale_look(request, seat.account.level)
         if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/pdf':
             raise QuizError('unsupported_file', 'PDF 파일을 선택해 주세요.', 415)
         if table.pending_uploads >= 2:
@@ -403,24 +483,33 @@ def duel_router(settings, account_transport, generator, grader, use_budget, read
         table.pending_uploads += 1
         sheet.uploading = True
         try:
-            # At most two seated upload handlers can wait. Serialize PDF parsing and model
-            # work with the legacy quiz API on the same single-worker free instance.
-            async with worker:
+            # Receive both private uploads even while all four AI calls are occupied.
+            # Parse at most one duel PDF at a time on the free instance.
+            data = await read_body(request, settings.max_pdf_bytes)
+            async with pdf_parser:
                 table.identify(request)
                 table.round.check_id(round_id)
-                data = await read_body(request, settings.max_pdf_bytes)
                 selected, _, first, last = await asyncio.to_thread(select_pdf_range, data, start_page, end_page)
             if len(selected) > settings.max_pdf_bytes:
                 raise QuizError('file_too_large', '선택한 PDF 범위 용량이 제한을 초과했습니다.', 413)
             # A leave/replacement, expired ticket or new round may have arrived while reading.
             table.identify(request)
             table.round.check_id(round_id)
-            sheet.pdf, sheet.pages, sheet.first_page = selected, last - first + 1, first
-            sheet.questions = []
-            sheet.applied_level = None
+            digest = hashlib.sha256(selected).digest()
+            duplicate = sheet.digest == digest and sheet.first_page == first and table.round.phase == 'upload'
+            if not duplicate:
+                # Commit a replacement only after validating its PDF. A cancelled old request
+                # keeps its own sheet so even late responses cannot overwrite the replacement.
+                if sheet.generating:
+                    sheet.generating.cancel()
+                sheet = Sheet(digest=digest)
+                table.round.sheets[seat.slot] = sheet
+                sheet.pdf, sheet.pages, sheet.first_page = selected, last - first + 1, first
+                table.schedule_sheet(table.round, sheet)
         finally:
             table.pending_uploads -= 1
             sheet.uploading = False
+        table.round.looks[seat.slot] = look
         if all(s.ready and not s.uploading for s in table.round.sheets):
             table.start_job('generating')
         return JSONResponse(table.state(seat), headers=no_store)

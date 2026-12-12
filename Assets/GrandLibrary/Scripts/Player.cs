@@ -212,7 +212,7 @@ namespace CampusCommons.GrandLibrary
             nearest=null; float distance=1.65f;
             foreach(var seat in seats)
             {
-                if (seat.occupant) continue;
+                if (!seat || !seat.isActiveAndEnabled || seat.occupant) continue;
                 float d=Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position);
                 if (d<distance) { nearest=seat; distance=d; }
             }
@@ -306,7 +306,13 @@ namespace CampusCommons.GrandLibrary
         public bool TryGetNameplateScreenPoint(out Vector2 point)
         {
             point = default;
-            if (!isActiveAndEnabled || firstPerson || !cameraView || !cameraView.isActiveAndEnabled ||
+            return isActiveAndEnabled && !firstPerson && TryGetNameplateScreenPoint(cameraView, out point);
+        }
+
+        internal bool TryGetNameplateScreenPoint(Camera camera, out Vector2 point)
+        {
+            point = default;
+            if (!camera || !camera.isActiveAndEnabled ||
                 !model || !model.gameObject.activeInHierarchy || !body) return false;
 
             if (!nameplateHead || !nameplateHead.gameObject.activeInHierarchy)
@@ -324,8 +330,8 @@ namespace CampusCommons.GrandLibrary
 
             Vector3 anchor = nameplateHead ? nameplateHead.position + Vector3.up * .29f :
                 model.position + Vector3.up * (body.height + .09f);
-            Vector3 projected = cameraView.WorldToScreenPoint(anchor);
-            if (projected.z <= cameraView.nearClipPlane || projected.x < 0 || projected.x > Screen.width ||
+            Vector3 projected = camera.WorldToScreenPoint(anchor);
+            if (projected.z <= camera.nearClipPlane || projected.x < 0 || projected.x > Screen.width ||
                 projected.y < 0 || projected.y > Screen.height) return false;
 
             point = new Vector2(projected.x, Screen.height - projected.y);
@@ -348,10 +354,21 @@ namespace CampusCommons.GrandLibrary
         }
         public bool TrySit(Seat seat)
         {
-            if (!seat || seat.occupant || sitting || Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position)>1.65f) return false;
+            if (!seat || !seat.isActiveAndEnabled || seat.occupant || sitting || Vector3.Distance(transform.position+Vector3.up*.6f,seat.transform.position)>1.65f) return false;
             standPosition=transform.position; sitting=seat; seat.occupant=this;
             body.enabled=false; transform.position=seat.transform.position-Vector3.up*.72f;
             model.rotation=seat.transform.rotation;
+            return true;
+        }
+        internal bool MoveToAssignedSeat(Seat seat)
+        {
+            if (!sitting || !seat || !seat.isActiveAndEnabled || (seat.occupant && seat.occupant != this))
+                return false;
+            sitting.occupant = null;
+            sitting = seat;
+            seat.occupant = this;
+            transform.position = seat.transform.position - Vector3.up * .72f;
+            model.rotation = seat.transform.rotation;
             return true;
         }
         public void Stand()

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using CampusCommons.Account;
 using CampusCommons.GrandLibrary;
 using UnityEngine;
@@ -9,27 +10,26 @@ using Sunbox.Avatars;
 
 namespace CampusCommons.TeamShop
 {
-    /// <summary>
-    /// Free TEST-grant shop until the team's currency/purchase service is ready.
-    /// Local per-account PlayerPrefs is NOT server-authoritative ownership.
-    /// No currency, balance, XP, DB or shared scene changes.
-    /// </summary>
     [DefaultExecutionOrder(150)]
     public sealed class StyleShopRuntime : MonoBehaviour
     {
         [Serializable]
         private sealed class LocalSave
         {
-            public string[] owned = Array.Empty<string>();
             public string[] baseClothes = new string[5];
-            public string[] equippedFx = Array.Empty<string>();
+            public string[] equippedFx; // Read once for paid accounts that used the old device save.
         }
 
+        internal int FinaleEffects => visualEffects?.EquippedMask ?? 0;
+
         public static StyleShopRuntime Instance { get; private set; }
-        private const string KeyPrefix = "CampusCommons.StyleShop.TestGrant.v1.";
-        private const int MaxFashionSlots = 24;
-        private readonly List<string> owned = new List<string>();
-        private readonly HashSet<string> equippedFx = new HashSet<string>(StringComparer.Ordinal);
+        private const string KeyPrefix = "CampusCommons.StyleShop.Outfit.v2.";
+        private AccountSession account;
+        private int generation;
+        private bool busy, refreshFailed;
+        private float retryAt;
+        private ShopWallet Wallet => IsSignedIn ? account.Shop : null;
+        private string[] legacyEffects;
         private readonly string[] baseClothes = new string[5];
 #if CAMPUS_SUNBOX_AVATAR
         // Pinned for this player model so the Starter slot cannot change to
@@ -37,8 +37,6 @@ namespace CampusCommons.TeamShop
         private readonly string[] starterNamesForModel = new string[5];
 #endif
         private readonly List<StyleShopItem> catalog = new List<StyleShopItem>(24);
-        // Retired / duplicate-acquisition IDs remain in PlayerPrefs for backup,
-        // but are excluded from both the SHOP and inventory display.
         private readonly HashSet<string> hiddenDuplicateIds =
             new HashSet<string>(StringComparer.Ordinal);
 
@@ -62,25 +60,33 @@ namespace CampusCommons.TeamShop
         private StyleShopCategory selectedCategory = StyleShopCategory.Top;
         private GUIStyle nameStyle, detailStyle, buttonStyle;
         private Vector2 scrollPosition;
-        private string feedback = "NPC 근처에서 F를 눌러 아이템을 무료 테스트 획득할 수 있어요.";
+        private string feedback = "";
 
         public bool IsOpen => isOpen;
-        // Visible inventory count. Historical retired IDs stay on disk but no
-        // longer occupy any displayed shop/inventory slot.
         public int OwnedCount
         {
             get
             {
-                if (currentUser == null) return 0;
+                if (Wallet == null) return 0;
                 int count = 0;
-                foreach (string id in owned)
+                foreach (string id in Wallet.owned)
                     if (!IsHiddenShopId(id)) count++;
                 return count;
             }
         }
         public string Feedback => feedback;
         public IReadOnlyList<StyleShopItem> Catalog => catalog;
-        public bool IsSignedIn => currentUser != null;
+        public bool IsSignedIn => account != null && account.IsAuthenticated &&
+            account.SessionGeneration == generation && AccountGate.Instance != null &&
+            AccountGate.Instance.Ready && AccountGate.Instance.Session == account;
+        public string BalanceLabel => busy ? "코인 확인 중…" : refreshFailed ? "코인 조회 실패"
+            : Wallet == null ? "코인 조회 대기" : $"보유 코인 {Wallet.coins:N0}";
+        public string PriceLabel(string id)
+        {
+            if (TryStarterCategory(id, out _)) return "기본 지급";
+            int price = Wallet?.PriceOf(id) ?? 0;
+            return price > 0 ? $"{price:N0} 코인" : "가격 확인 필요";
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics() { Instance = null; }
@@ -89,7 +95,7 @@ namespace CampusCommons.TeamShop
         private static void Install()
         {
             if (Instance != null) return;
-            new GameObject("CC Style SHOP (test grant)").AddComponent<StyleShopRuntime>();
+            new GameObject("CC Style SHOP").AddComponent<StyleShopRuntime>();
         }
 
         private void Awake()
@@ -104,6 +110,7 @@ namespace CampusCommons.TeamShop
         {
             SyncSession();
             if (!IsSignedIn) return;
+            if (refreshFailed && !busy && Time.unscaledTime >= retryAt) RefreshWallet();
 
             if (Time.unscaledTime >= nextFind)
             {
@@ -156,19 +163,27 @@ namespace CampusCommons.TeamShop
                 session.IsAuthenticated && session.Profile != null &&
                 session.Profile.user_id == session.UserId
                 ? session.UserId : null;
-            if (string.Equals(user, currentUser, StringComparison.Ordinal)) return;
+            if (user == null) session = null;
+            if (account == session && (session == null || generation == session.SessionGeneration)) return;
 
             SetOpen(false);
+            account = session;
+            generation = session?.SessionGeneration ?? 0;
             currentUser = user;
-            owned.Clear(); equippedFx.Clear();
+            busy = refreshFailed = false;
+            legacyEffects = null;
             hiddenDuplicateIds.Clear();
             Array.Clear(baseClothes, 0, baseClothes.Length);
 #if CAMPUS_SUNBOX_AVATAR
             Array.Clear(starterNamesForModel, 0, starterNamesForModel.Length);
 #endif
             if (visualEffects != null) visualEffects.Apply(false, false, false, false);
-            if (currentUser != null) Load();
-            feedback = "테스트 획득: 코인 차감 없음. 구매 서버는 팀원 구현 후 연결.";
+            feedback = "";
+            if (account != null)
+            {
+                Load();
+                RefreshWallet();
+            }
         }
 
         private void FindPlayer()
@@ -240,11 +255,7 @@ namespace CampusCommons.TeamShop
             if (visualEffects == null || !visualEffects.IsValid) return;
             if (Time.unscaledTime < nextFxUpdate) return;
             nextFxUpdate = Time.unscaledTime + .2f;
-            visualEffects.Apply(
-                equippedFx.Contains("fx:cyan_orbits") && owned.Contains("fx:cyan_orbits"),
-                equippedFx.Contains("fx:violet_stars") && owned.Contains("fx:violet_stars"),
-                equippedFx.Contains("fx:golden_halo") && owned.Contains("fx:golden_halo"),
-                equippedFx.Contains("fx:silver_sparks") && owned.Contains("fx:silver_sparks"));
+            visualEffects.ApplyMask(account.Profile.shop_fx_mask);
         }
 
         // The cafe scene already contains a SHOP interaction anchor, but the
@@ -314,6 +325,7 @@ namespace CampusCommons.TeamShop
             isOpen = value;
             if (isOpen && player)
             {
+                RefreshWallet();
                 var inventory = player.GetComponent<LibraryInventoryUI>();
                 if (inventory != null) inventory.SetOpen(false);
                 if (!speedFrozen)
@@ -350,14 +362,14 @@ namespace CampusCommons.TeamShop
             if (string.IsNullOrEmpty(id) || IsHiddenShopId(id)) return null;
             return catalog.Find(x => x.Id == id);
         }
-        public bool Owns(string id) => currentUser != null && owned.Contains(id);
+        public bool Owns(string id) => Wallet?.Owns(id) == true;
 
         // Returns only the visible grants, preserving their original ordering.
         // Removed items never reappear as "missing product" placeholders.
         public StyleShopItem OwnedAt(int index)
         {
-            if (currentUser == null || index < 0) return null;
-            foreach (string id in owned)
+            if (Wallet == null || index < 0) return null;
+            foreach (string id in Wallet.owned)
             {
                 if (IsHiddenShopId(id)) continue;
                 if (index-- != 0) continue;
@@ -382,29 +394,89 @@ namespace CampusCommons.TeamShop
             }
             return null;
         }
-        public bool GrantForTest(string id)
+        public void RefreshWallet()
         {
-            if (!IsSignedIn) { feedback = "먼저 로그인해 주세요."; return false; }
-            if (IsHiddenShopId(id))
-            { feedback = "기본 의상과 중복되는 상품은 상점에서 제외되었습니다."; return false; }
-            StyleShopItem item = FindItem(id);
-            if (item == null || !item.Available)
-            { feedback = "해당 Sunbox 상품이 설치되지 않았습니다."; return false; }
-            if (Owns(id)) { feedback = "이미 획득한 아이템입니다."; return false; }
-            if (OwnedCount >= MaxFashionSlots)
-            { feedback = "상점 테스트 보유 한도(24개)에 도달했습니다."; return false; }
-            owned.Add(id);
-            Save();
-            feedback = item.Name + " 획득! I키 인벤토리의 해당 분류에서 확인";
-            return true;
+            if (IsSignedIn && !busy) _ = UpdateWalletAsync(null);
         }
-        /// <summary>
-        /// A starter piece belongs to the account from first entry. It is NOT a
-        /// shop acquisition, is NOT added to the 24-item test inventory, and is
-        /// not a purchasable catalogue entry. Resolve from the saved original
-        /// outfit or the LibraryAvatar prefab, never from the currently worn
-        /// purchased garment when a reliable original is available.
-        /// </summary>
+
+        public Task BuyAsync(string id)
+        {
+            var item = FindItem(id);
+            int price = Wallet?.PriceOf(id) ?? 0;
+            if (!isOpen || busy || refreshFailed || item == null || !item.Available ||
+                price == 0 || Wallet.Owns(id)) return Task.CompletedTask;
+            if (Wallet.coins < price)
+            {
+                feedback = "구매에 필요한 코인이 부족합니다.";
+                return Task.CompletedTask;
+            }
+            return UpdateWalletAsync(item);
+        }
+
+        private async Task UpdateWalletAsync(StyleShopItem item, bool? equipped = null)
+        {
+            var session = account;
+            int expected = generation;
+            bool Current() => this && IsSignedIn && account == session && generation == expected;
+            busy = true;
+            feedback = item == null ? "잔액과 보유 상품을 확인하고 있습니다."
+                : equipped.HasValue ? "이펙트 장착 상태를 저장하고 있습니다." : "구매를 확인하고 있습니다.";
+            try
+            {
+                if (item == null)
+                {
+                    var wallet = await session.ReadShopAsync();
+                    if (!Current()) return;
+                    if (wallet.legacy_shop_fx_pending && legacyEffects != null)
+                        await session.ImportShopEffectsAsync(legacyEffects);
+                    if (!Current()) return;
+                    legacyEffects = null;
+                    feedback = "인벤토리에서 아이템을 우클릭하면 장착할 수 있습니다.";
+                }
+                else
+                {
+                    try
+                    {
+                        if (equipped.HasValue) await session.SetShopEffectAsync(item.Id, equipped.Value);
+                        else await session.BuyShopItemAsync(item.Id);
+                    }
+                    catch (AccountException error) when (Current())
+                    {
+                        // A response can be lost after commit. Read the authoritative result before a retry.
+                        var verified = await session.ReadShopAsync();
+                        if (!Current()) return;
+                        if (!verified.Owns(item.Id) || (equipped.HasValue && verified.HasEffect(item.Id) != equipped.Value))
+                        {
+                            feedback = equipped.HasValue ? "이펙트 장착 상태를 저장하지 못했습니다."
+                                : error.Code == "insufficient_coins" ? "구매에 필요한 코인이 부족합니다."
+                                : "구매되지 않았습니다. 가격과 잔액을 확인한 뒤 다시 시도해 주세요.";
+                            refreshFailed = false;
+                            return;
+                        }
+                    }
+                    if (!Current()) return;
+                    feedback = item.Name + (equipped == true ? " 장착" : equipped == false ? " 장착 해제"
+                        : " 구매 완료 · 인벤토리에서 장착하세요.");
+                }
+                nextFxUpdate = 0;
+                refreshFailed = false;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception)
+            {
+                if (Current())
+                {
+                    refreshFailed = true;
+                    retryAt = Time.unscaledTime + 15f;
+                    feedback = item == null ? "잔액 조회 실패 · 잠시 후 다시 시도해 주세요."
+                        : equipped.HasValue ? "이펙트 장착 상태를 다시 확인해 주세요."
+                        : "구매 결과를 확인하지 못했습니다. 잔액과 보유 상품을 다시 조회해 주세요.";
+                }
+            }
+            finally { if (account == session && generation == expected) busy = false; }
+        }
+
+        // Starter garments are free and independent of the account's paid inventory.
         public StyleShopItem GetStarterItem(StyleShopCategory category)
         {
             if (!IsSignedIn || model == null ||
@@ -462,7 +534,7 @@ namespace CampusCommons.TeamShop
             }
             if (!Owns(item.Id)) return false;
             if (item.Category == StyleShopCategory.Effect)
-                return equippedFx.Contains(item.Id);
+                return Wallet.HasEffect(item.Id);
 #if CAMPUS_SUNBOX_AVATAR
             if (!model || item.Clothing == null) return false;
             var avatar = model.GetComponentInChildren<AvatarCustomization>(true);
@@ -491,9 +563,8 @@ namespace CampusCommons.TeamShop
             { feedback = "소유하지 않은 아이템입니다."; return false; }
             if (item.Category == StyleShopCategory.Effect)
             {
-                if (!equippedFx.Add(id)) equippedFx.Remove(id);
-                Save(); nextFxUpdate = 0;
-                feedback = item.Name + (equippedFx.Contains(id) ? " 장착" : " 장착 해제");
+                if (busy || refreshFailed || ShopWallet.EffectBit(id) == 0) return false;
+                _ = UpdateWalletAsync(item, !Wallet.HasEffect(id));
                 return true;
             }
 #if CAMPUS_SUNBOX_AVATAR
@@ -564,6 +635,7 @@ namespace CampusCommons.TeamShop
             ClothingItem target = unEquip
                 ? (originalStarter ?? FindUsableClothing(avatar, slot, baseline))
                 : selected;
+            if (unEquip && IsListedShopClothing(slot, target)) target = null;
             if (unEquip && target == null &&
                 (slot == SlotType.Top || slot == SlotType.Bottom || slot == SlotType.Shoes))
                 target = FirstUsableClothing(avatar, slot);
@@ -639,7 +711,6 @@ namespace CampusCommons.TeamShop
                     feedback = "계정 외형 저장 준비 중입니다. 다시 시도하세요.";
                     return false;
                 }
-                // Existing v1 key and ownership list remain unchanged.
                 int index = (int)category;
                 if (baseClothes[index] == null)
                     baseClothes[index] = starter.Clothing.Name;
@@ -688,7 +759,7 @@ namespace CampusCommons.TeamShop
             string pinned = index >= 0 && index < starterNamesForModel.Length
                 ? starterNamesForModel[index] : null;
             ClothingItem pinnedItem = FindUsableClothing(avatar, slot, pinned);
-            if (pinnedItem != null) return pinnedItem;
+            if (pinnedItem != null && !IsListedShopClothing(slot, pinnedItem)) return pinnedItem;
 
             string saved = index >= 0 && index < baseClothes.Length
                 ? baseClothes[index] : null;
@@ -722,11 +793,9 @@ namespace CampusCommons.TeamShop
                 // An old shop patch may have captured Tracksuit Pants as the
                 // starter simply because that is what was worn at the time.
                 // For the original bottom, use a real prefab/default garment.
-                if (prefabItem != null && !string.Equals(prefabItem.Name,
-                    "Tracksuit Pants", StringComparison.OrdinalIgnoreCase))
+                if (prefabItem != null && !IsListedShopClothing(slot, prefabItem))
                     return prefabItem;
-                if (savedItem != null && !string.Equals(savedItem.Name,
-                    "Tracksuit Pants", StringComparison.OrdinalIgnoreCase))
+                if (savedItem != null && !IsListedShopClothing(slot, savedItem))
                     return savedItem;
                 ClothingItem originalPants = FindUsableClothing(avatar, slot, "Pants");
                 if (originalPants != null) return originalPants;
@@ -741,8 +810,8 @@ namespace CampusCommons.TeamShop
                 if (prefabItem != null && !IsListedShopClothing(slot, prefabItem))
                     return prefabItem;
             }
-            if (prefabItem != null) return prefabItem;
-            if (savedItem != null) return savedItem;
+            if (slot == SlotType.Shoes)
+                return FindUsableClothing(avatar, slot, "Basketball Shoes");
 
             // Do not call a currently worn shop garment a starter.
             ClothingItem current = avatar.GetClothingItemFromSlot(slot);
@@ -776,13 +845,13 @@ namespace CampusCommons.TeamShop
                     string.Equals(candidate.Name, name, StringComparison.Ordinal)) return candidate;
             return null;
         }
-        private static ClothingItem FirstUsableClothing(AvatarCustomization avatar, SlotType slot)
+        private ClothingItem FirstUsableClothing(AvatarCustomization avatar, SlotType slot)
         {
             if (avatar.AvatarReferences == null ||
                 avatar.AvatarReferences.AvailableClothingItems == null) return null;
             bool female = avatar.CurrentGender == AvatarCustomization.AvatarGender.Female;
             foreach (var candidate in avatar.AvatarReferences.AvailableClothingItems)
-                if (Usable(candidate, slot, female)) return candidate;
+                if (Usable(candidate, slot, female) && !IsListedShopClothing(slot, candidate)) return candidate;
             return null;
         }
         private static void ApplyClothing(AvatarCustomization avatar, SlotType slot, ClothingItem item, int variation)
@@ -805,11 +874,10 @@ namespace CampusCommons.TeamShop
 
         private void Save()
         {
-            if (currentUser == null) return;
+            if (!IsSignedIn) return;
             var data = new LocalSave
             {
-                owned = owned.ToArray(),
-                equippedFx = new List<string>(equippedFx).ToArray(),
+                equippedFx = legacyEffects,
                 baseClothes = (string[])baseClothes.Clone()
             };
             PlayerPrefs.SetString(KeyPrefix + currentUser, JsonUtility.ToJson(data));
@@ -824,21 +892,20 @@ namespace CampusCommons.TeamShop
             {
                 LocalSave saved = JsonUtility.FromJson<LocalSave>(json);
                 if (saved == null) return;
-                if (saved.owned != null)
-                    foreach (string id in saved.owned)
-                        if (!string.IsNullOrEmpty(id) && owned.Count < MaxFashionSlots + 16 &&
-                            !owned.Contains(id)) owned.Add(id);
                 if (saved.equippedFx != null)
+                {
+                    var selected = new HashSet<string>(StringComparer.Ordinal);
                     foreach (string id in saved.equippedFx)
-                        if (id != null && owned.Contains(id) && id.StartsWith("fx:", StringComparison.Ordinal))
-                            equippedFx.Add(id);
+                        if (ShopWallet.EffectBit(id) != 0) selected.Add(id);
+                    legacyEffects = new List<string>(selected).ToArray();
+                }
                 if (saved.baseClothes != null)
                     Array.Copy(saved.baseClothes, baseClothes,
                         Mathf.Min(saved.baseClothes.Length, baseClothes.Length));
             }
             catch (ArgumentException e)
             {
-                Debug.LogWarning("[Style SHOP] Ignoring invalid local test inventory: " + e.Message);
+                Debug.LogWarning("[Style SHOP] Ignoring invalid local outfit settings: " + e.Message);
             }
         }
 
@@ -872,13 +939,16 @@ namespace CampusCommons.TeamShop
             float height = Mathf.Min(650f, Screen.height - 24f);
             Rect panel = new Rect((Screen.width - width) * .5f,
                 (Screen.height - height) * .5f, width, height);
-            GUI.Box(panel, "STYLE SHOP  |  F / ESC 닫기   ·   코인 차감 없는 테스트 지급");
+            GUI.Box(panel, "STYLE SHOP  |  F / ESC 닫기");
             if (GUI.Button(new Rect(panel.xMax - 49, panel.y + 7, 35, 27), "X"))
                 SetOpen(false);
             GUI.Label(new Rect(panel.x + 18, panel.y + 35, panel.width - 36, 23),
-                "NPC에게서 아이템을 받아 해당 카테고리 인벤토리에 넣으세요.", detailStyle);
+                "코인으로 구매한 상품은 계정의 인벤토리에 저장됩니다.", detailStyle);
             GUI.Label(new Rect(panel.x + 18, panel.y + 60, panel.width - 36, 23),
-                "획득 " + OwnedCount + " / " + MaxFashionSlots + "   (무료 테스트 / 서버 재화 미연결)", detailStyle);
+                BalanceLabel + "   ·   보유 상품 " + OwnedCount, detailStyle);
+            using (new GuiEnabledScope(!busy))
+                if (GUI.Button(new Rect(panel.xMax - 110f, panel.y + 57f, 90f, 28f), "새로고침"))
+                    RefreshWallet();
 
             StyleShopCategory[] categories =
             {
@@ -939,12 +1009,16 @@ namespace CampusCommons.TeamShop
                 GUI.Label(new Rect(row.x + nameX, row.y + 6f,
                     textWidth, 28f), item.Name, nameStyle);
                 GUI.Label(new Rect(row.x + nameX, row.y + 36f,
-                    textWidth, 24f), "무료 테스트 지급", detailStyle);
+                    textWidth, 24f), PriceLabel(item.Id), detailStyle);
                 Rect button = new Rect(row.xMax - 124f, row.y + 15f, 111f, 35f);
                 bool already = Owns(item.Id);
-                using (new GuiEnabledScope(item.Available && !already))
-                    if (GUI.Button(button, already ? "획득함" : item.Available ? "획득하기" : "미설치", buttonStyle))
-                        GrantForTest(item.Id);
+                int price = Wallet?.PriceOf(item.Id) ?? 0;
+                bool affordable = price > 0 && Wallet.coins >= price;
+                string action = already ? "보유 중" : busy ? "확인 중…" : refreshFailed || price == 0
+                    ? "조회 필요" : !affordable ? "코인 부족" : "구매";
+                using (new GuiEnabledScope(item.Available && !already && !busy && !refreshFailed && affordable))
+                    if (GUI.Button(button, action, buttonStyle))
+                        _ = BuyAsync(item.Id);
             }
             if (shown == 0)
                 GUI.Label(new Rect(12f, 20f, viewport.width - 30f, 48f),

@@ -18,7 +18,7 @@ namespace CampusCommons.Quiz
     [Serializable] public sealed class QuizDuelState
     {
         public string phase, round_id, message, difficulty_mode;
-        public int self_slot, target_level, remaining_ms;
+        public int self_slot, target_level, remaining_ms, results_elapsed_ms;
         public bool can_upload;
         public QuizDuelPlayer[] players;
         public QuizDuelQuestion question;
@@ -41,11 +41,32 @@ namespace CampusCommons.Quiz
         public QuizDuelPlayer Self => Array.Find(players, p => p != null && p.slot == self_slot);
     }
 
+    [Serializable] public sealed class QuizFinaleLook
+    {
+        public int version, rewards, shop_effects;
+        public CampusCommons.Multiplayer.LobbyAppearance outfit;
+
+        internal static QuizFinaleLook Capture(Transform avatar)
+        {
+            var outfit = new CampusCommons.Multiplayer.LobbyAvatarStyle(avatar).Capture();
+            if (outfit == null)
+                outfit = new CampusCommons.Multiplayer.LobbyAppearance {
+                    items = new[] {"","","","",""}, colors = new int[5]
+                };
+            return new QuizFinaleLook {
+                version = 1, outfit = outfit,
+                rewards = CampusCommons.TeamProgression.CosmeticEquipmentState.Instance?.FinaleRewards ?? 0,
+                shop_effects = CampusCommons.TeamShop.StyleShopRuntime.Instance?.FinaleEffects ?? 0
+            };
+        }
+    }
+
     [Serializable] public sealed class QuizDuelPlayer
     {
         public int slot, level;
         public string nickname;
         public bool ready, finished;
+        public QuizFinaleLook look;
     }
 
     [Serializable] public sealed class QuizDuelQuestion
@@ -57,8 +78,8 @@ namespace CampusCommons.Quiz
 
     [Serializable] public sealed class QuizDuelResult
     {
-        public int slot, score, correct, elapsed_ms, max_points, xp;
-        public string nickname;
+        public int slot, score, correct, elapsed_ms, max_points, xp, account_xp;
+        public string nickname, reward_status;
         public float accuracy, accuracy_percent, earned_points;
         public QuizDuelStage[] stages;
     }
@@ -88,11 +109,14 @@ namespace CampusCommons.Quiz
         }) { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 256 * 1024 };
 
         internal static async Task<QuizDuelState> Request(string ticket, HttpMethod method, string path,
-            byte[] body, string contentType, CancellationToken token)
+            byte[] body, string contentType, CancellationToken token, QuizFinaleLook look = null)
         {
             using (var request = new HttpRequestMessage(method, AccountSession.QuizDuelBaseUrl + "/v1/duel/" + path))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+                if (look != null)
+                    request.Headers.Add("X-Quiz-Look", Convert.ToBase64String(
+                        System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(look))));
                 if (body != null)
                 {
                     request.Content = new ByteArrayContent(body);
