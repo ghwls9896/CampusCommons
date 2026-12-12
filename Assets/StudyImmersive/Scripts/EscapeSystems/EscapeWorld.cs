@@ -290,7 +290,7 @@ namespace CampusCommons.StudyImmersive
             var renderer=child.AddComponent<SpriteRenderer>();renderer.sprite=sprite;child.AddComponent<FaceCamera>();
             float scale=height/Mathf.Max(.01f,sprite.rect.height/sprite.pixelsPerUnit);child.transform.localScale=Vector3.one*scale;
         }
-        bool TryCorridorSpawn(out Vector3 spawn)
+        internal bool TryCorridorSpawn(out Vector3 spawn)
         {
             var cells = new List<int>();
             for (int i = 0; i < map.links.Length; i++)
