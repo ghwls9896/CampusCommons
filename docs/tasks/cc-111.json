@@ -1,0 +1,29 @@
+{
+  "id": "cc-111",
+  "title": "[음악·탈출룸] 방별 BGM과 음량 설정, 라이어 간판 및 첫 오답 복도 배치",
+  "owner": "ghwls9896",
+  "branch": "codex/cc-111-room-music",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/111",
+  "scope": [
+    "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity",
+    "Assets/StudyImmersive/Art/KIT/KIT Campus Notice.mat",
+    "Assets/LibraryCharacter/Scripts/Monster.cs",
+    "Assets/StudyImmersive/Scripts/EscapeSystems/EscapeWorld.cs",
+    "Assets/StudyImmersive/Scripts/EscapeSystems/DarkEscapeAtmosphere.cs",
+    "Assets/StudyImmersive/Scripts/EscapeSystems/FinalNotebookMusic.cs",
+    "Assets/StudyImmersive/Scripts/RoomMusic.cs",
+    "Assets/StudyImmersive/Scripts/RoomMusic.cs.meta",
+    "Assets/StudyImmersive/Resources/RoomMusic.meta",
+    "Assets/StudyImmersive/Resources/RoomMusic/"
+  ],
+  "shared_files": [
+    "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity"
+  ],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 방별 BGM, 정전, 오답 위치와 대기 확인",
+    "python Tools/team/check.py --base origin/main"
+  ]
+}

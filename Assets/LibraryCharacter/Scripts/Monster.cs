@@ -124,6 +124,13 @@ namespace CampusCommons.LibraryCharacter
             Speed=Mathf.Min(maxSpeed,Speed+speedIncrease);
             if(!awakened)
             {
+                // Move only on the first mistake, while the controller is still disabled.
+                if (game && game.World && game.World.TryCorridorSpawn(out var corridor))
+                {
+                    transform.position = corridor;
+                    hasPreviousCapturePositions = false;
+                    if (target) heading = Vector3.ProjectOnPlane(target.position - corridor, Vector3.up).normalized;
+                }
                 awakened=true;wakeRemaining=10f;
                 if(body)body.enabled=true;if(picture)picture.gameObject.SetActive(true);
                 if(game && game.World)game.World.IgnoreMonsterPatrolCollisions(body);

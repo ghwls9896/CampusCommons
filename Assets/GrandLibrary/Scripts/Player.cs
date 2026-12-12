@@ -449,7 +449,7 @@ namespace CampusCommons.GrandLibrary
             GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1280*s)*.5f,(Screen.height-720*s)*.5f,0),Quaternion.identity,Vector3.one*s);
             Panel(new Rect(20,20,335,77));
             GUI.Label(new Rect(36,27,310,28),"THE GRAND LIBRARY",title);
-            string room=currentSpace==Portal.Space.Library?"LOUNGE":currentSpace==Portal.Space.Mafia?"MAFIA ROOM":currentSpace==Portal.Space.Quiz?"QUIZ ROOM  /  SOLO":"ESCAPE ROOM";
+            string room=currentSpace==Portal.Space.Library?"LOUNGE":currentSpace==Portal.Space.Mafia?"LIAR GAME":currentSpace==Portal.Space.Quiz?"QUIZ ROOM  /  SOLO":"ESCAPE ROOM";
             GUI.Label(new Rect(36,60,310,24),room,detail);
             if (nearestDoor || nearest || sitting) { Panel(new Rect(480,565,320,45)); GUI.Label(new Rect(498,575,300,28),sitting?"E   Stand up":nearestDoor?"E   Enter " + nearestDoor.destinationLabel:"E   Sit down",hint); }
             if (arrivalTime>0 && Time.time-arrivalTime<2.5f)
@@ -457,7 +457,7 @@ namespace CampusCommons.GrandLibrary
             if(exitConfirm)
             {
                 Panel(new Rect(360,230,560,225),.97f);
-                string question=koreanExit?(currentSpace==Portal.Space.Mafia?"마피아룸을 나가시겠습니까?":"퀴즈룸을 나가시겠습니까?"):("Leave the "+room.ToLowerInvariant()+"?");
+                string question=koreanExit?(currentSpace==Portal.Space.Mafia?"라이어 게임을 나가시겠습니까?":"퀴즈룸을 나가시겠습니까?"):("Leave the "+room.ToLowerInvariant()+"?");
                 GUI.Label(new Rect(400,270,490,60),question,exitText);
                 if(GUI.Button(new Rect(400,365,220,60),koreanExit?"예":"YES",exitChoice))ConfirmRoomExit();
                 if(GUI.Button(new Rect(660,365,220,60),koreanExit?"아니오":"NO",exitChoice))CancelRoomExit();

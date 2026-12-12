@@ -7,12 +7,7 @@ namespace CampusCommons.StudyImmersive
     public sealed class DarkEscapeAtmosphere : MonoBehaviour
     {
         const string ResourceFolder = "EscapeSounds/Night/";
-        const float AmbientVolume = .22f;
-        const float PursuitVolume = .65f;
-        const float PursuitNearDistance = 3f;
-        const float PursuitStopDistance = 40f;
-        const float PursuitRestartDistance = 38f;
-        const float FadePerSecond = .5f;
+        float AmbientVolume => game.CurrentMode == EscapeGame.Mode.Hard ? .72f : .22f;
         const float StingerRearmSeconds = 10f;
         const float SightingRetrySeconds = .5f;
         const float CryMinInterval = 45f;
@@ -21,11 +16,11 @@ namespace CampusCommons.StudyImmersive
         EscapeGame game;
         Monster monster;
         Transform player;
-        AudioSource ambience, pursuit, cry, stinger;
+        AudioSource ambience, cry, stinger;
         AudioClip cryClip, stingerClip;
         SpriteRenderer birdRenderer;
         Sprite originalBird, nightBird;
-        bool pursuitStarted, pursuitPlaying;
+        bool pursuitStarted;
         bool previousLook, sawAway, stopped, paused;
         bool stingerArmed = true;
         float nextCry, nextSightingAttempt, stingerUnseenSeconds;
@@ -67,13 +62,8 @@ namespace CampusCommons.StudyImmersive
             ambience = Source("Dark ambient", false);
             ambience.clip = Resources.Load<AudioClip>(ResourceFolder + "Ambient");
             ambience.loop = true;
-            ambience.volume = AmbientVolume;
+            ambience.volume = AmbientVolume * RoomMusic.Gain;
             if (ambience.clip) ambience.Play();
-
-            pursuit = Source("Distance pursuit music", false);
-            pursuit.clip = Resources.Load<AudioClip>(ResourceFolder + "PursuitMusic");
-            pursuit.loop = true;
-            pursuit.volume = 0f;
 
             cry = Source("Distant bird cry", true);
             cryClip = Resources.Load<AudioClip>(ResourceFolder + "DistantCry");
@@ -122,12 +112,12 @@ namespace CampusCommons.StudyImmersive
                 SetPaused(true);
                 return;
             }
+            ambience.volume = AmbientVolume * RoomMusic.Gain;
             SetPaused(false);
 
             if (monster && monster.IsChasing && !pursuitStarted) pursuitStarted = true;
             if (pursuitStarted && player && monster)
             {
-                UpdatePursuit(Vector3.Distance(player.position, monster.transform.position), Time.deltaTime);
                 CheckSighting();
             }
             if (cryClip && cry && Time.time >= nextCry)
@@ -137,34 +127,11 @@ namespace CampusCommons.StudyImmersive
             }
         }
 
-        // Beyond 40 m fade out and stop. Once inside 38 m, replay from the beginning.
-        void UpdatePursuit(float distance, float dt)
-        {
-            if (!pursuit || !pursuit.clip) return;
-            if (!pursuitPlaying && distance < PursuitRestartDistance)
-            {
-                pursuit.Stop();
-                pursuit.time = 0f;
-                pursuit.Play();
-                pursuitPlaying = true;
-            }
-            if (!pursuitPlaying) return;
-
-            float near = Mathf.InverseLerp(PursuitStopDistance, PursuitNearDistance, distance);
-            float targetVolume = distance >= PursuitStopDistance ? 0f : PursuitVolume * Mathf.SmoothStep(0f, 1f, near);
-            pursuit.volume = Mathf.MoveTowards(pursuit.volume, targetVolume, dt * FadePerSecond);
-            if (distance >= PursuitStopDistance && pursuit.volume <= 0f)
-            {
-                pursuit.Stop();
-                pursuitPlaying = false;
-            }
-        }
-
         void SetPaused(bool value)
         {
             if (paused == value) return;
             paused = value;
-            foreach (var source in new[] { ambience, pursuit, cry, stinger })
+            foreach (var source in new[] { ambience, cry, stinger })
             {
                 if (!source) continue;
                 if (value) source.Pause();
@@ -208,7 +175,7 @@ namespace CampusCommons.StudyImmersive
         {
             if (stopped) return;
             stopped = true;
-            foreach (var source in new[] { ambience, pursuit, cry, stinger })
+            foreach (var source in new[] { ambience, cry, stinger })
                 if (source) source.Stop();
         }
 
