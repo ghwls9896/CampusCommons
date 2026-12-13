@@ -26,7 +26,8 @@ namespace CampusCommons.LiarGame
         [SerializeField] private TMP_FontAsset koreanFont;
         [SerializeField] private bool allowClickVoting = true;
         [SerializeField] private float npcSpacing = 2.05f;
-        [SerializeField] private string[] defaultNames = { "지민", "서준", "하린", "도윤", "수아", "민재" };
+        // Seat order in MafiaSession: cat, duck, penguin, sheep, mole, flower.
+        internal static readonly string[] MonsterNames = { "핑키", "오리리", "펭구", "몽실이", "두두", "꽃콩이" };
 
         [Serializable]
         private sealed class NpcPlacement
@@ -184,7 +185,7 @@ namespace CampusCommons.LiarGame
 
         private void CreateNpc(int index)
         {
-            var root = new GameObject($"NPC {index} - {defaultNames[index]}").transform;
+            var root = new GameObject($"NPC {index} - {MonsterNames[index]}").transform;
             root.SetParent(stageRoot, false);
             roots[index] = root;
             resolvedPlacements[index] = npcPlacements != null && index < npcPlacements.Length

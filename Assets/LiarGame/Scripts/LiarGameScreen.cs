@@ -55,7 +55,10 @@ namespace CampusCommons.LiarGame
         private bool selectingPdf, showRange, openingRoom;
         private readonly Quiz.QuizDocument pdf = new Quiz.QuizDocument();
         private string hostCode = "";
-        private string[] names = { "지민", "서준", "하린", "도윤", "수아", "민재" };
+        private static readonly string[] names = LiarGame3DStage.MonsterNames;
+
+        // IMGUI labels render above the overlay Canvas. Keep the table visible during discussion.
+        internal bool ShowPlayerLabels => page == Page.Discussion;
         private LiarGameBackend.NpcMessage[] lines = Array.Empty<LiarGameBackend.NpcMessage>();
         private LiarGameBackend.VoteResponse result;
         private int progress;
@@ -671,7 +674,7 @@ namespace CampusCommons.LiarGame
         {
             voteRoundId = response.round_id;
             voteCoinLabel = null;
-            names = response.names;
+            // Server names may still be human names. Speaker and verdict indices identify each NPC.
             lines = response.lines;
             progress = response.progress;
             chosenCandidate = -1;
@@ -894,7 +897,7 @@ namespace CampusCommons.LiarGame
         {
             Label(content, result.correct ? "정답입니다!" : "오답입니다!",
                 31, result.correct ? Gold : Negative, FontStyles.Bold);
-            Label(content, $"내 선택 · {result.chosen_name}    실제 라이어 · {result.liar_name}", 21, Muted);
+            Label(content, $"내 선택 · {names[result.chosen]}    실제 라이어 · {names[result.liar]}", 21, Muted);
             if (result.reward_status == "confirmed")
                 Label(content, $"계정 경험치 +{result.account_xp} XP · {voteCoinLabel ?? "코인 확인 중…"}", 22, Gold);
             else if (result.reward_status == "pending") Label(content, "계정 경험치 지급 확인 중…", 20, Muted);
