@@ -32,6 +32,8 @@ namespace CampusCommons.StudyImmersive
         EscapeGame game;
         Transform player;
         SchoolGrid map;
+        bool HasNavigationGrid => map && map.links != null && map.links.Length > 0 &&
+                                  map.links.Length == map.width * map.height;
         Door[] doors;
         Sprite soda, padlock, note, professorSprite, workerSprite;
         readonly List<Pickup> pickups=new List<Pickup>();
@@ -99,7 +101,7 @@ namespace CampusCommons.StudyImmersive
             note=Resources.Load<Sprite>("EscapeItemIcons/ExcuseNote");
             professorSprite=Resources.Load<Sprite>("EscapePixels/CodingProfessor");
             workerSprite=Resources.Load<Sprite>("EscapePixels/MaintenanceWorker");
-            if(!map || !player)return;
+            if(!HasNavigationGrid || !player)return;
             InstallHallLights();
             EscapePlayerFootsteps.Create(game, player, transform);
             FinalNotebookMusic.Create(game, transform);
@@ -135,7 +137,7 @@ namespace CampusCommons.StudyImmersive
         Vector3 Flat(Vector3 p){p.y=0;return p;}
         bool TryPoint(float minFromPlayer,out Vector3 result,float separation=1.8f)
         {
-            result=Vector3.zero;if(!map || map.links==null || map.links.Length==0)return false;
+            result=Vector3.zero;if(!HasNavigationGrid)return false;
             var route=new List<Vector3>();
             for(int i=0;i<500;i++)
             {
@@ -292,6 +294,9 @@ namespace CampusCommons.StudyImmersive
         }
         internal bool TryCorridorSpawn(out Vector3 spawn)
         {
+            spawn = default;
+            if (!HasNavigationGrid || !player) return false;
+
             var cells = new List<int>();
             for (int i = 0; i < map.links.Length; i++)
                 if (map.links[i] != 0 && EscapeCleanerNavigation.OnCorridor(map.Position(i)))
@@ -313,7 +318,6 @@ namespace CampusCommons.StudyImmersive
                 return true;
             }
             Debug.LogWarning("No clear, reachable escape corridor spawn available.");
-            spawn = default;
             return false;
         }
 

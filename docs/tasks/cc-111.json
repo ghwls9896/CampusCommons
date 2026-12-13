@@ -9,6 +9,8 @@
     "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity",
     "Assets/StudyImmersive/Art/KIT/KIT Campus Notice.mat",
     "Assets/LibraryCharacter/Scripts/Monster.cs",
+    "Assets/LibraryCharacter/Editor/CafeLobbyValidation.cs",
+    "Assets/StudyImmersive/Scripts/EscapeSystems/Editor/EscapeRoundResetVerification.cs",
     "Assets/StudyImmersive/Scripts/EscapeSystems/EscapeWorld.cs",
     "Assets/StudyImmersive/Scripts/EscapeSystems/DarkEscapeAtmosphere.cs",
     "Assets/StudyImmersive/Scripts/EscapeSystems/FinalNotebookMusic.cs",
@@ -24,6 +26,7 @@
   "depends_on": [],
   "validation": [
     "Unity 6000.4.5f1 방별 BGM, 정전, 오답 위치와 대기 확인",
+    "로비 문 3곳 왕복 및 길찾기 데이터가 없을 때 첫 오답 후 위치 유지와 다음 문제 진행 확인",
     "python Tools/team/check.py --base origin/main"
   ]
 }

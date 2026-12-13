@@ -35,7 +35,14 @@ public static class CafeLobbyValidation {
   var seats=UnityEngine.Object.FindObjectsByType<Seat>();Check(seats.Length>=50,"Missing seat interaction points");
   foreach(var seat in seats){body.enabled=false;player.transform.position=seat.transform.position-Vector3.up*.6f;body.enabled=true;Physics.SyncTransforms();Check(player.TrySit(seat),"Could not sit: "+seat.name);Check(seat.occupant==player,"Seat did not become occupied");player.Stand();Check(!seat.occupant,"Seat did not clear on standing");}
  }
- static void StartDoor(string name,float z){Place(z);var door=doors.First(d=>d.destinationLabel==name);Check(LobbyDoor.Nearest(player)==door,"Wrong nearest entrance: "+name);Check(door.TryEnter(player),"Door could not be used: "+name);}
+ static void StartDoor(Portal.Space destination,float z){
+  Place(z);
+  var door=LobbyDoor.Nearest(player);
+  Check(door && (destination==Portal.Space.Escape ? door.escape==escape : door.room && door.room.destination==destination),
+        "Wrong nearest entrance: "+destination);
+  Check(!string.IsNullOrWhiteSpace(door.destinationLabel),"Missing entrance label: "+destination);
+  Check(door.TryEnter(player),"Door could not be used: "+destination);
+ }
  static void ReturnRoom(Portal.Space expected){Check(player.currentSpace==expected,"Wrong room reached");Check(player.RequestRoomExit()&&player.ConfirmRoomExit()&&player.currentSpace==Portal.Space.Library,"Room return failed");}
  static void Tick(){
   if(!SessionState.GetBool(Pending,false)||!EditorApplication.isPlaying||Time.timeSinceLevelLoad<1f)return;
@@ -49,11 +56,11 @@ public static class CafeLobbyValidation {
     var schoolTables=GameObject.Find("School Hall Tables");Check(schoolTables&&schoolTables.transform.childCount==12,"Grounded school tables missing");
     Check(schoolTables.GetComponentsInChildren<Transform>().Count(t=>t.name.StartsWith("Study items "))==36,"Tabletop items are not attached to the school tables");
     CheckSeats();
-    Place(-5.5f);var flags=body.Move(Vector3.right*1.9f);Check((flags&CollisionFlags.Sides)!=0,"Closed door does not block the character");StartDoor("MAFIA",-5.5f);Next(1);
-   } else if(stage==1){if(player.currentSpace==Portal.Space.Mafia){ReturnRoom(Portal.Space.Mafia);Next(2);}else Check(Time.time-at<4,"Mafia door failed to enter");}
-   else if(stage==2&&Time.time-at>1.6f){StartDoor("QUIZ",0);Next(3);}
+    Place(-5.5f);var flags=body.Move(Vector3.right*1.9f);Check((flags&CollisionFlags.Sides)!=0,"Closed door does not block the character");StartDoor(Portal.Space.Mafia,-5.5f);Next(1);
+   } else if(stage==1){if(player.currentSpace==Portal.Space.Mafia){ReturnRoom(Portal.Space.Mafia);Next(2);}else Check(Time.time-at<4,"Liar door failed to enter");}
+   else if(stage==2&&Time.time-at>1.6f){StartDoor(Portal.Space.Quiz,0);Next(3);}
    else if(stage==3){if(player.currentSpace==Portal.Space.Quiz){ReturnRoom(Portal.Space.Quiz);Next(4);}else Check(Time.time-at<4,"Quiz door failed to enter");}
-   else if(stage==4&&Time.time-at>1.6f){StartDoor("ESCAPE",5.5f);Next(5);}
+   else if(stage==4&&Time.time-at>1.6f){StartDoor(Portal.Space.Escape,5.5f);Next(5);}
    else if(stage==5){if(escape.IsSelecting){Check(player.currentSpace==Portal.Space.Escape&&!player.enabled,"Escape selection failed");Check(escape.ChooseMode(EscapeGame.Mode.Easy),"Escape mode start failed");escape.ExitToLobby();Check(player.enabled&&player.currentSpace==Portal.Space.Library,"Escape return failed");player.enabled=false;angle=-152f;lastFixed=-1;body.enabled=false;player.transform.position=At(13.2f,angle,.08f);body.enabled=true;Physics.SyncTransforms();Next(6);}else Check(Time.time-at<4,"Escape door failed to enter");}
    else if(stage==6&&Time.time-at>.5f){
     if(Time.fixedTime>lastFixed){lastFixed=Time.fixedTime;angle=Mathf.Min(270,angle+.9f);var desired=At(13.2f,angle,player.transform.position.y);var delta=desired-player.transform.position;delta.y=-.035f;body.Move(delta);Check(new Vector2(player.transform.position.x-desired.x,player.transform.position.z-desired.z).magnitude<.8f,"Stair route blocked at "+angle+" position="+player.transform.position);}
@@ -77,6 +84,3 @@ public static class CafeLobbyValidation {
   Check(visibleDiff>30,"World text did not render in visibility test: "+visibleDiff);Check(blockedDiff==0,"World text showed through an opaque object: "+blockedDiff);return "text visible="+visibleDiff+", occluded pixels="+blockedDiff;
  }
 }}
- 
-
-
