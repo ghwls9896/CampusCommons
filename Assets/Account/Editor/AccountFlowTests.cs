@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CampusCommons.GrandLibrary;
 using CampusCommons.Webcam;
+using CampusCommons.TeamProgression;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -22,11 +23,14 @@ namespace CampusCommons.Account.Editor
             public bool RefreshFails;
             public string AuthErrorCode;
             public int NicknameWrites;
+            public int EquipmentMask = 2;
+            public long EquipmentVersion = 8;
             public TaskCompletionSource<AccountProfile> DelayedRead = new TaskCompletionSource<AccountProfile>();
 
             public AccountProfile Profile() => new AccountProfile
             {
-                user_id = UserId, nickname = Nickname, level = 15
+                user_id = UserId, nickname = Nickname, level = 15, total_xp = 4200,
+                equipment_version = EquipmentVersion, equipped_mask = EquipmentMask
             };
 
             public Task<T> SendAsync<T>(string method, string path, object body, string token, CancellationToken ct)
@@ -54,6 +58,15 @@ namespace CampusCommons.Account.Editor
                     {
                         Nickname = edit.nickname;
                         NicknameWrites++;
+                    }
+                    if (body is EquipRewardRequest equipment)
+                    {
+                        Check(path == "/rest/v1/rpc/equip_reward" && token == "fixture", "Equipment needs the player bearer");
+                        if (equipment.p_version != EquipmentVersion)
+                            throw new AccountException(500, "40001");
+                        int bit = 1 << (equipment.p_level - 5);
+                        EquipmentMask = equipment.p_equipped ? EquipmentMask | bit : EquipmentMask & ~bit;
+                        EquipmentVersion++;
                     }
                     value = Profile();
                 }
@@ -159,6 +172,18 @@ namespace CampusCommons.Account.Editor
                         gate.Session.Profile.nickname == "새닉네임" && gate.Session.Profile.level == 15,
                         "Nickname change should preserve entry and level");
                     Check(fixture.NicknameWrites == 1, "Nickname failed to persist");
+                    var equipment = CosmeticEquipmentState.Instance;
+                    Check(equipment && equipment.Equipped(6) && !equipment.Equipped(7),
+                        "Stored server equipment did not restore");
+                    Check(equipment.ToggleReward(7) && equipment.Equipped(7) && fixture.EquipmentVersion == 9,
+                        "Saving an owned reward did not update the account profile");
+                    fixture.EquipmentVersion++; // A different device removed the cuffs.
+                    fixture.EquipmentMask = 4;
+                    Check(equipment.ToggleReward(5) && !equipment.Equipped(5) && !equipment.Equipped(6) &&
+                          equipment.Equipped(7) && gate.Session.Profile.equipment_version == 10,
+                        "A stale toggle overwrote a concurrent change or failed to reread");
+                    Check(equipment.ToggleReward(7) && !equipment.Equipped(7) && fixture.EquipmentMask == 0,
+                        "Unequipping did not persist");
                     fixture.RefreshFails = true;
                     typeof(AccountSession).GetField("expires", BindingFlags.Instance | BindingFlags.NonPublic)
                         .SetValue(gate.Session, 1L);

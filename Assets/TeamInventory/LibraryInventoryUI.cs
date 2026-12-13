@@ -72,7 +72,10 @@ public class LibraryInventoryUI : MonoBehaviour
         IsOpen = open && CanUseInput;
         // The original level rewards stay the default opening tab.
         if (IsOpen && !wasOpen)
+        {
             currentTab = InventoryTab.LevelEffects;
+            StyleShopRuntime.Instance?.RefreshWallet();
+        }
         if (preview == null)
             preview = GetComponent<LibraryAvatarPreview>();
         if (preview != null)
@@ -306,7 +309,8 @@ public class LibraryInventoryUI : MonoBehaviour
 
         Rect panel = new Rect(Screen.width - margin - panelWidth,
             margin, panelWidth, panelHeight);
-        GUI.Box(panel, "INVENTORY  |  I / ESC 닫기");
+        StyleShopRuntime shop = StyleShopRuntime.Instance;
+        GUI.Box(panel, "INVENTORY  |  " + (shop != null ? shop.BalanceLabel : "코인 조회 대기") + "  |  I / ESC 닫기");
 
         const float gap = 8f;
         float slot = Mathf.Clamp((panelHeight - 145f) / 7.1f, 36f, 68f);
@@ -357,7 +361,6 @@ public class LibraryInventoryUI : MonoBehaviour
 
         CosmeticEquipmentState state = CosmeticEquipmentState.Instance;
         bool levelEffects = currentTab == InventoryTab.LevelEffects;
-        StyleShopRuntime shop = StyleShopRuntime.Instance;
         var ownedItems = new System.Collections.Generic.List<StyleShopItem>(SlotCount);
         if (!levelEffects && shop != null && shop.IsSignedIn)
         {
@@ -387,7 +390,7 @@ public class LibraryInventoryUI : MonoBehaviour
             (isPreview ? "  [EDITOR PREVIEW]" : ""));
         string feedback = levelEffects
             ? (state != null ? state.Feedback : "아이템 우클릭: 장착 / 장착 해제")
-            : (shop != null ? shop.Feedback : "상점 NPC에서 F키로 아이템을 획득하세요");
+            : (shop != null ? shop.Feedback : "상점 NPC에게서 코인으로 아이템을 구매하세요");
         GUI.Label(new Rect(panel.x + 15f, bagTitleY + 21f,
             panel.width - 30f, 35f), feedback, hintStyle);
 
@@ -411,7 +414,7 @@ public class LibraryInventoryUI : MonoBehaviour
                 if (fashionItem != null)
                 {
                     if (cell.Contains(e.mousePosition))
-                        hoveredShopItem = fashionItem.Name;
+                        hoveredShopItem = fashionItem.Name + "   ·   " + shop.PriceLabel(fashionItem.Id);
                     Texture fashionIcon = StyleShopIcons.Get(fashionItem);
                     string displayName = InventoryItemName(fashionItem);
                     const float nameHeight = 27f;

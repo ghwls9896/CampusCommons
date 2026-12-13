@@ -92,7 +92,12 @@ def test_gemini_contract_sends_pdf_and_schema_without_key_in_url():
 
 @pytest.mark.parametrize('status,payload,code', [
     (429, {}, 'quota_exceeded'), (403, {}, 'provider_access'),
-    (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'User location is not supported for the API use.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Gemini API free tier is not available in your country.'}}, 'provider_region'),
+    (400, {'error': {'status': 'FAILED_PRECONDITION', 'message': 'Unknown prerequisite'}}, 'provider_precondition'),
+    (400, {'error': {'status': 'INVALID_ARGUMENT', 'details': [{'reason':'API_KEY_INVALID'}]}}, 'provider_access'),
+    (400, {}, 'provider_invalid_request'), (413, {}, 'provider_payload_too_large'),
+    (422, {}, 'provider_invalid_request'), (404, {}, 'model_unavailable'), (503, {}, 'provider_unavailable'),
     (200, {'candidates': []}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {'parts': [{'text': '{}'}]}}]}, 'invalid_generation'),
     (200, {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'not json'}]}}]}, 'invalid_generation'),
@@ -161,25 +166,26 @@ def test_upstream_quota_is_presented_to_the_client():
         assert r.json()['error']['code'] == 'quota_exceeded'
 
 
-def test_concurrent_generation_is_rejected_without_second_provider_call():
+def test_four_generations_run_concurrently_and_the_fifth_is_rejected():
     calls = []
     async def run():
         started, finish = asyncio.Event(), asyncio.Event()
         async def slow(*args):
             calls.append(1)
-            started.set()
+            if len(calls) == 4:
+                started.set()
             await finish.wait()
             return validate_quiz(result(), 3)
         app = create_app(Settings(api_key='secret', access_token='team-code'), slow)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            first = asyncio.create_task(client.post('/v1/quizzes', content=pdf(), headers=HEADERS))
-            await started.wait()
+            jobs = [asyncio.create_task(client.post('/v1/quizzes', content=pdf(), headers=HEADERS)) for _ in range(4)]
+            await asyncio.wait_for(started.wait(), 2)
             second = await client.post('/v1/quizzes', content=pdf(), headers=HEADERS)
             finish.set()
-            assert (await first).status_code == 200
+            assert all(r.status_code == 200 for r in await asyncio.gather(*jobs))
             assert second.status_code == 429
     asyncio.run(run())
-    assert len(calls) == 1
+    assert len(calls) == 4
 
 
 def test_slow_upload_times_out_and_releases_busy_slot():
@@ -460,3 +466,87 @@ def test_partial_credit_is_sum_of_bounded_rubric_marks():
 def test_typed_question_rubrics_must_total_ten_points():
     payload=result();payload['questions'][2]['grading_criteria'][0]['max_points']=9
     with pytest.raises(QuizError): validate_quiz(payload,3)
+
+
+def lecture_pdf(texts, last_page_graphics=b''):
+    from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject('/Type'): NameObject('/Font'),
+                             NameObject('/Subtype'): NameObject('/Type1'),
+                             NameObject('/BaseFont'): NameObject('/Helvetica')})
+    for index, text in enumerate(texts):
+        page = writer.add_blank_page(width=500, height=300)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): writer._add_object(font)})})
+        stream = DecodedStreamObject()
+        commands = f'BT /F1 12 Tf 10 200 Td ({text}) Tj ET'.encode('ascii')
+        stream.set_data(commands + (last_page_graphics if index == len(texts) - 1 else b''))
+        page[NameObject('/Contents')] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize('graphics,fast', [(b'', True), (b' 0 0 10 10 re f', False),
+                                         (b' BT 3 Tr (invisible) Tj ET', False)])
+def test_duel_material_preserves_page_evidence_or_original_pdf(graphics, fast):
+    import base64
+    texts = [f'Lecture page {n}: A queue serves requests in arrival order.' for n in range(1, 4)]
+    data = lecture_pdf(texts, graphics)
+    sent = []
+    def capture(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP', 'content': {
+            'parts': [{'text': json.dumps(result())}]}}]})
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as client:
+            return await generate_quiz(data, 3, 'fixture', 'gemini-3.5-flash-lite', client, 7)
+    assert len(asyncio.run(run())['questions']) == 3 and len(sent) == 1
+    assert sent[0]['generationConfig']['thinkingConfig']['thinkingLevel'] == 'minimal'
+    material = sent[0]['contents'][0]['parts'][0]
+    if fast:
+        assert json.loads(material['text'].split('\n', 1)[1]) == texts
+    else:
+        assert base64.b64decode(material['inlineData']['data']) == data
+
+
+def test_only_free_flash_lite_can_spend_quota(monkeypatch):
+    monkeypatch.setenv('DAILY_GENERATION_LIMIT', '999')
+    assert Settings.from_env().daily_limit == 500
+    with client_for(model='other-model') as client:
+        assert client.post('/v1/quizzes', content=pdf(), headers=HEADERS).status_code == 503
+    with client_for(daily_limit=0) as client:
+        assert client.post('/v1/quizzes', content=pdf(), headers=HEADERS).status_code == 429
+
+
+@pytest.mark.parametrize('month,utc_hour', [(7, 7), (12, 8)])
+def test_quota_resets_at_pacific_midnight(monkeypatch, month, utc_hour):
+    from datetime import datetime, timedelta, timezone
+    import app
+    midnight = datetime(2026, month, 2, utc_hour, tzinfo=timezone.utc)
+
+    class Clock:
+        now_utc = midnight - timedelta(seconds=1)
+
+        @classmethod
+        def now(cls, zone):
+            return cls.now_utc.astimezone(zone)
+
+    monkeypatch.setattr(app, 'datetime', Clock)
+    with client_for(daily_limit=1) as client:
+        assert client.post('/v1/quizzes', content=pdf(), headers=HEADERS).is_success
+        assert client.post('/v1/quizzes', content=pdf(), headers=HEADERS).status_code == 429
+        Clock.now_utc = midnight
+        assert client.post('/v1/quizzes', content=pdf(), headers=HEADERS).is_success
+
+
+def test_oregon_exposes_only_token_protected_quiz_endpoints(monkeypatch):
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-dc922knlot8c73f3negg")
+    with TestClient(create_app(Settings(api_key="fixture", access_token="private"))) as client:
+        health = client.get("/healthz").json()
+        assert health["quiz"] == {"daily_limit": 500, "reset_zone": "America/Los_Angeles",
+                                  "role": "generator", "model": "gemini-3.5-flash-lite"}
+        assert "reward_gateway" not in health
+        assert client.post("/v1/duel/join").status_code == 404
+        for path in ["/v1/quizzes", "/v1/escape/quizzes?difficulty=easy"]:
+            assert client.post(path, content=pdf(), headers={"Content-Type": "application/pdf"}).status_code == 401

@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using CampusCommons.GrandLibrary;
 using CampusCommons.Multiplayer;
+using CampusCommons.TeamShop;
 using CampusCommons.Webcam;
 using UnityEngine;
 namespace CampusCommons.Account
@@ -19,6 +20,7 @@ namespace CampusCommons.Account
   GUIStyle nameplateName, nameplateLevel, myButton;
   Player localPlayer;
   LibraryLobby libraryLobby;
+  LiarGame.LiarGameMafiaRoom liarRoom;
   LobbyPanel lobbyPanel;
   bool editingNickname;
 
@@ -73,7 +75,8 @@ namespace CampusCommons.Account
   bool PlayerOverlayOpen()
   {
    if (!localPlayer) return false;
-   return (localPlayer.TryGetComponent(out LibraryInventoryUI inventory) && inventory.OwnsInput) ||
+   return (StyleShopRuntime.Instance && StyleShopRuntime.Instance.IsOpen) ||
+       (localPlayer.TryGetComponent(out LibraryInventoryUI inventory) && inventory.OwnsInput) ||
        (localPlayer.TryGetComponent(out LibraryAvatarCustomizerUI avatar) && avatar.IsOpen);
   }
 
@@ -106,6 +109,7 @@ namespace CampusCommons.Account
    }
 
    lobbyPanel = LobbyPanel.My;
+   StyleShopRuntime.Instance?.RefreshWallet();
    var records = StudyRecordService.Instance;
    if (records)
    {
@@ -162,12 +166,17 @@ namespace CampusCommons.Account
    {
     if (gate.Ready)
     {
+     bool playerOverlay = PlayerOverlayOpen();
+     // Keep balances visible in the margins of an open panel, beneath its controls.
+     if (LobbyOverlayOpen || playerOverlay) GUI.depth = 1;
+     DrawProgressHud();
+     GUI.depth = -10000;
      if (LobbyOverlayOpen)
      {
       if (lobbyPanel == LobbyPanel.My) DrawMy();
       else DrawLobbyMenu();
      }
-     else if (!PlayerOverlayOpen())
+     else if (!playerOverlay)
      {
       DrawNameplates();
       if (IsInLobby) DrawMyButton();
@@ -197,12 +206,18 @@ namespace CampusCommons.Account
     GUI.contentColor = contentTint;
     return;
    }
-   if (profile != null && localPlayer && localPlayer.TryGetNameplateScreenPoint(out Vector2 point))
+   bool roomLabels = false;
+   if (localPlayer && localPlayer.currentSpace == Portal.Space.Mafia)
+   {
+    if (!liarRoom) liarRoom = FindAnyObjectByType<LiarGame.LiarGameMafiaRoom>();
+    roomLabels = liarRoom && liarRoom.DrawNameplates(DrawRemoteNameplate);
+   }
+   if (!roomLabels && profile != null && localPlayer && localPlayer.TryGetNameplateScreenPoint(out Vector2 point))
    {
     var study = LobbyStudyWebcam.Instance;
     DrawPlayerNameplate(point, profile.nickname, profile.level, study ? study.StatusFor(localPlayer) : null);
    }
-   if (libraryLobby) libraryLobby.DrawVisibleNameplates(DrawRemoteNameplate);
+   if (!roomLabels && libraryLobby) libraryLobby.DrawVisibleNameplates(DrawRemoteNameplate);
    GUI.color = tint;
    GUI.contentColor = contentTint;
   }
@@ -254,7 +269,11 @@ namespace CampusCommons.Account
    GUILayout.EndHorizontal();
 
    GUILayout.Space(10);
-   GUILayout.Label($"Lv.{profile.level}/15", label);
+   var xp = $"누적 {profile.total_xp:N0} XP";
+   if (profile.level < 15 && profile.next_level_total_xp > profile.total_xp)
+    xp += $"   ·   다음 레벨까지 {profile.next_level_total_xp - profile.total_xp:N0} XP";
+   GUILayout.Label($"Lv.{profile.level}/15   ·   {xp}", label);
+   GUILayout.Label($"보유 코인  {profile.coins:N0}", label);
    GUILayout.BeginHorizontal();
    GUILayout.Label("닉네임  " + profile.nickname, label);
    if (!editingNickname && GUILayout.Button("닉네임 수정", button, GUILayout.Width(128)))

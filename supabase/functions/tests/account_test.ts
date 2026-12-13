@@ -1,4 +1,4 @@
-import { handler, type Dependencies } from '../_shared/handler.ts';
+import { handler, RejectedIdentity, type Dependencies } from '../_shared/handler.ts';
 import { supabaseDependencies, configurationFromEnvironment } from '../_shared/supabase.ts';
 function eq(a: unknown,b: unknown) { if(JSON.stringify(a)!==JSON.stringify(b)) throw Error(`${JSON.stringify(a)} != ${JSON.stringify(b)}`); }
 const uid='11111111-1111-4111-8111-111111111111';
@@ -22,7 +22,7 @@ Deno.test('invalid nicknames and excess fields never write',async()=>{
  }
 });
 Deno.test('no auth, malformed JSON, oversized body and wrong method fail closed',async()=>{
- const {deps,calls}=fixture();deps.authenticate=async()=>{throw Error('auth');};
+ const {deps,calls}=fixture();deps.authenticate=async()=>{throw new RejectedIdentity();};
  eq((await handler('account',deps)(req({action:'read'}))).status,401);eq(calls.length,0);
  const f=fixture();eq((await handler('account',f.deps)(new Request('https://e.test',{method:'GET'}))).status,405);
  eq((await handler('account',f.deps)(new Request('https://e.test',{method:'POST',body:'{'}))).status,400);
@@ -35,7 +35,7 @@ Deno.test('level-only phase disables rewards even when a source is enabled',asyn
   const res=await handler('progression',deps)(req({source:'quiz',activity_id:uid}));
   eq(res.status,409);eq(await res.json(),{error:{code:'progression_not_enabled'}});eq(calls.length,0);
  }
- deps.authenticate=async()=>{throw Error('auth');};
+ deps.authenticate=async()=>{throw new RejectedIdentity();};
  eq((await handler('progression',deps)(req({source:'quiz',activity_id:uid}))).status,401);
 
 });
@@ -67,4 +67,30 @@ Deno.test('current named publishable/secret keys work without treating secret as
  const deps=supabaseDependencies(config,async(_input,init)=>{const h=new Headers(init?.headers);eq(h.get('apikey'),'sb_secret_test');eq(h.has('authorization'),false);return Response.json({level:1});});
  await deps.rpc('account_read',{p_user_id:uid});
  const legacy=configurationFromEnvironment(k=>({SUPABASE_ANON_KEY:'anon',SUPABASE_SERVICE_ROLE_KEY:'server'} as Record<string,string>)[k]);eq(legacy.publicKey,'anon');eq(legacy.serverKey,'server');
+});
+
+Deno.test('account retains sessions when remote Auth cannot verify a bearer', async () => {
+ const config = {url:'https://project.supabase.co', publicKey:'public', serverKey:'server'};
+ const cases: [() => Response, number][] = [
+  [() => { throw new TypeError('fetch failed'); }, 503],
+  [() => { throw new DOMException('timed out','TimeoutError'); }, 503],
+  [() => new Response('upstream failure', {status:502}), 503],
+  [() => new Response(null, {status:429}), 503],
+  [() => Response.json({}), 503],
+  [() => Response.json({error_code:'bad_jwt'}, {status:400}), 401],
+  [() => Response.json({error_code:'user_not_found'}, {status:404}), 401],
+  [() => new Response(null, {status:401}), 401],
+  [() => new Response(null, {status:403}), 401],
+ ];
+ for (const [upstream, status] of cases) {
+  let rpcCalls = 0;
+  const deps = supabaseDependencies(config, async input => {
+   if (!String(input).endsWith('/auth/v1/user')) rpcCalls++;
+   return upstream();
+  });
+  const result = await handler('account',deps)(req({action:'read'}));
+  eq(result.status,status);
+  eq(await result.json(),{error:{code:status === 401 ? 'unauthorized' : 'service_unavailable'}});
+  eq(rpcCalls,0);
+ }
 });

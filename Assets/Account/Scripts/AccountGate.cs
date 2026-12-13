@@ -18,7 +18,7 @@ namespace CampusCommons.Account
   public string Message {get;private set;}="";
   public bool Configured {get;private set;}
   public AccountWorldGate World {get;private set;}
-  float refreshAt;int operation;Camera backdrop;
+  float refreshAt;bool refreshingProfile;int operation;Camera backdrop;
   AccountView view;
   public event Action<AccountProfile> EntryReady;
   public event Action EntryRevoked;
@@ -148,9 +148,12 @@ namespace CampusCommons.Account
   async void Update()
   {
    if(Ready&&Session.TokenExpired){Revoke();Page=Screen.LoadingProfile;Message="로그인 유효 시간이 지났습니다. 연결을 확인하고 다시 시도해 주세요.";}
-   if(!Ready||Busy||Time.unscaledTime<refreshAt)return;refreshAt=Time.unscaledTime+20;
-   try{await Session.EnsureFreshAsync();}catch(AccountException e){Message=Describe(e);if(!Session.IsAuthenticated){Revoke();Page=Screen.Login;}}catch(OperationCanceledException){}
+   if(!Ready||Busy||refreshingProfile||Time.unscaledTime<refreshAt)return;
+   refreshingProfile=true;refreshAt=Time.unscaledTime+15;
+   var session=Session;
+   try{await session.ReadProfileAsync();}catch(AccountException e){if(session==Session&&!session.IsAuthenticated){Message=Describe(e);Revoke();Page=Screen.Login;}}catch(OperationCanceledException){}
    catch{Message="서버 연결을 확인해 주세요.";}
+   finally{refreshingProfile=false;}
   }
   public static string Describe(AccountException e)
   {

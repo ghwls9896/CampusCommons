@@ -1,0 +1,25 @@
+{
+  "id": "cc-92",
+  "title": "퀴즈 출제 대기 단축과 승패 연출 통합",
+  "owner": "HIGHCHOI",
+  "branch": "fix/cc-92-quiz-start",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/92",
+  "scope": [
+    "Assets/QuizRoom/",
+    "Assets/Account/Scripts/AccountView.cs",
+    "Assets/Multiplayer/LibraryLobby.cs",
+    "Assets/Multiplayer/LobbyAvatars.cs",
+    "backend/duel.py",
+    "backend/quiz.py",
+    "backend/hosted_quiz.py",
+    "backend/tests/test_duel.py"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#90"
+  ],
+  "validation": [
+    "Unity 6000.4.5f1 QuizRoomTest",
+    "백엔드 회귀 및 중복 제출 검사"
+  ]
+}

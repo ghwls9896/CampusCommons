@@ -1,0 +1,56 @@
+# 운영 라이어룸
+
+라이어룸에 착석하면 서버가 내 방 코드를 발급한다. 방장은 PDF를 선택하고 전체 또는 원하는 페이지를 지정하고 게임 시작을 한 번 누른다. Gemma가 선택 범위의 본문에서 두 제시어와 각각의 쪽수·원문을 직접 고른다. 서버가 인용을 대조하고 여섯 NPC의 발언을 준비한 뒤 첫 발언을 표시한다. 친구는 처음부터 같은 코드로 들어와 기다릴 수 있다. NPC는 01~06번, 방장과 친구는 07~10번 중 실제로 앉은 의자를 사용한다. 이미 사용 중인 의자로 참가하면 빈 의자 번호를 안내한다. 방장 포함 최대 4명이 방장의 진행을 따르며, 발언 후 기록·채팅에서 토론하고 투표한다. 첫 투표 후 60초 또는 전원 투표 시 결과를 공개한다.
+
+기존 로비 서버의 /v1/liar/api 아래에서 계정 인증을 확인한다. 원본 PDF는 파싱 후 닫고 발췌문·방 상태는 단일 워커 메모리에 최대 1시간 보관한다. 서버 재시작 시 방이 사라진다. 한 번에 한 방씩 생성하며 다른 방에는 재시도 안내를 반환한다. 24시간당 서버 24회, 계정 8회 제한은 재시작 시 초기화된다.
+
+Modal 1.7.0으로 Tools/liar_game/modal_gemma.py를 배포한다. 무료 크레딧과 지출 상한을 확인하고 LIAR_FREE_UNTIL에 같은 월의 만료일(UTC)을 지정한다. L4 0~1대, 유휴 종료 10초, Volume 없음. Render에만 LIAR_FREE_UNTIL, LIAR_LLM_MODEL=gemma-4-E4B-it, LIAR_LLM_API_URL, LIAR_LLM_API_KEY를 설정한다. 인증값은 전용 프록시 ID와 비밀값을 콜론으로 연결한다. URL은 코드의 GEMMA_ENDPOINT와 정확히 일치해야 한다. 다른 모델로 자동 전환하지 않는다. 앱의 날짜·횟수 제한은 Modal의 청구 한도를 대체하지 않는다.
+
+Unity는 업로드 시 model_select=true를 보내고 /start에는 session_id만 보낸다. 긴 자료는 선택 범위에 걸쳐 발췌해 요청하고, 원문 검증 실패 시 한 번 더 시도한다. 스캔 이미지 OCR은 지원하지 않는다. 기존 클라이언트의 두 제시어 지정 요청도 지원한다.
+
+NPC별 독립 요청에 배정된 개념의 근거만 보낸다. 해설 생성과 사실 검토에는 두 근거를 함께 사용한다. 생성 결과에 사실 오류와 유사 발언이 생길 수 있다. 아래는 원본 개발 서버 설명이며 운영 Unity는 로비 주소만 사용한다.
+
+# Unity 라이어 게임 API
+
+마피아 룸 Unity 클라이언트가 업로드한 PDF에서 제시어 후보를 찾습니다. 서버가 서로 다른 두 제시어의 역할을 무작위로 배정하고 Qwen으로 검증한 대사 6개를 세션에 저장합니다. Unity가 발언 표시, 투표 UI와 시네마틱을 담당합니다.
+
+## 독립 Qwen 서버 개발용 실행
+
+저장소 루트에서 라이어 게임 전용 Python 환경을 사용합니다. 아래는 PowerShell 예시입니다.
+
+    python -m pip install -r backend/liar_game/requirements.txt
+    $env:LIAR_LLM_API_URL = 'http://127.0.0.1:9931/v1/chat/completions'
+    $env:LIAR_LLM_MODEL = '<로컬 서버의 모델 ID>'
+    python -m uvicorn backend.liar_game.app:app --host 127.0.0.1 --port 8000 --workers 1
+
+인증을 요구하는 모델 서버에서는 LIAR_LLM_API_KEY를 실행 환경에서 설정합니다. 키를 설정하면 Bearer 헤더로 보냅니다.
+
+원본 PR #84의 MafiaSession 프리팹에서 LiarGameBackend의 Base Url은 API 접두사 없이 서비스 주소를 사용합니다. 로컬 기본값은 http://127.0.0.1:8000입니다. 팀 API가 8000을 점유한 환경에서는 다른 포트로 실행하고 Base Url도 그 포트에 맞춥니다.
+
+## 요청과 응답
+
+| POST 경로 | 요청 | 성공 응답 |
+|---|---|---|
+| /api/upload | multipart 파일 필드 pdf | session_id, filename, pages, concepts, excerpt |
+| /api/start | session_id (이전 클라이언트는 first_concept와 second_concept도 지정) | round_id, names, total_turns, progress=1, lines |
+| /api/next | session_id, round_id, progress | progress, done |
+| /api/vote | session_id, round_id, candidate | correct, chosen, chosen_name, liar, liar_name, concept, liar_concept, common_explanation, liar_explanation, difference |
+
+- PDF는 최대 10 MiB·선택 범위 1,000쪽입니다. 추출 가능한 텍스트가 있어야 제시어의 근거를 찾을 수 있습니다.
+- /api/start 응답의 lines에는 speaker, round, text만 들어갑니다. 이름 배열과 배열 순서는 Unity의 NPC 6명과 일치합니다. 제시어 역할과 라이어 이름은 성공한 투표 응답에서 처음 공개합니다.
+- progress는 2부터 7까지 순서대로 보내며, 7에서 대화가 끝납니다. 저장된 진행만 확인하므로 추가 AI 생성 요청은 발생하지 않습니다.
+- 이전 round_id, 턴 건너뛰기, 대화 종료 전 투표에는 409가 반환됩니다. 같은 선택의 투표를 재시도하면 같은 결과를 반환합니다. Qwen 연결 설정이 없거나 대사·해설 검증에 실패하면 라운드를 생성하지 않습니다.
+- 세션과 라운드는 한 서버 프로세스의 메모리에 저장합니다. 서버 재시작 후에는 PDF를 다시 업로드해야 합니다. 다중 워커나 공용 서버 배포에 필요한 세션 공유 및 접근 정책은 별도 적용 대상입니다.
+
+## 발언 생성 진단
+
+- 게임 시작 시 PDF 정의와 설명을 근거로 대사와 해설을 생성합니다. 모델 서버의 OpenAI 호환 채팅 경로는 JSON Schema 응답 제한을 지원해야 합니다. 대사는 반말 종결을 지정하고, 사실·말투 검증을 통과한 항목은 보존합니다.
+- 서버 로그에서 같은 dialogue 식별자의 phase, reason, fields를 확인합니다. 숫자 키는 NPC 발언, 이름이 있는 키는 개념 해설 항목입니다.
+- reason 값은 accuracy(사실), tone(말투), term_leak(제시어 또는 역할 노출), json_format(응답 형식), comparison_validation(해설의 사실), response_length(모델 응답 잘림), field_length(개별 항목 길이)로 구분합니다. PDF 본문과 발언 원문은 진단 로그에 남기지 않습니다.
+
+## 계약 검사
+
+    python -m pip install -r backend/liar_game/requirements-test.txt
+    python -m unittest backend.liar_game.check_api -v
+
+검사는 합성 PDF와 제어한 모델 응답으로 네 경로와 라운드 상태를 확인합니다. 실행한 Unity·Qwen 검증 범위는 작업 문서에서 확인할 수 있습니다. [CC-85 검증 기록](../../docs/tasks/cc-85.md)

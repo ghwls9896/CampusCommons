@@ -137,3 +137,57 @@ def test_hosted_grade_rechecks_points_against_saved_rubric():
     with pytest.raises(QuizError) as caught:
         asyncio.run(run())
     assert caught.value.code == 'invalid_grading'
+
+
+@pytest.mark.parametrize("status,limit,code", [
+    (429, "minute", "busy"), (429, "day", "daily_limit"), (503, "", "budget_unavailable")
+])
+def test_denied_budget_never_reaches_gemini(monkeypatch, status, limit, code):
+    from hosted_quiz import OregonQuiz
+    monkeypatch.setenv("QUIZ_WORKER_TOKEN", "fixture")
+    def deny(request):
+        assert request.url.path == "/reserve" and request.content == b""
+        return httpx.Response(status, headers={"X-Quiz-Limit": limit})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(deny)) as client:
+            await OregonQuiz("fixture").generate(pdf(), 3, client, 7)
+
+    with pytest.raises(QuizError) as error:
+        asyncio.run(run())
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize('deny_retry', [False, True])
+def test_duel_reserves_each_oregon_grading_attempt(monkeypatch, deny_retry):
+    import duel
+    from hosted_quiz import OregonQuiz
+    monkeypatch.setenv('QUIZ_WORKER_TOKEN', 'fixture')
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (0, 0, 0))
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        if request.url.path == '/reserve':
+            if len(paths) > 1 and deny_retry:
+                return httpx.Response(429, headers={'X-Quiz-Limit': 'minute'})
+            return httpx.Response(204)
+        if len(paths) == 2:  # Oregon maps a Gemini 503 to this error.
+            return httpx.Response(502, json={'error': {'code': 'provider_unavailable'}})
+        return httpx.Response(200, json={'grades': [
+            {'level': level, 'criterion_scores': [10], 'feedback': '채점 완료'} for level in (2, 3)]})
+
+    async def run():
+        table = duel.Duel(Settings(), None, None, lambda: None, asyncio.Semaphore(1), OregonQuiz('fixture'))
+        sheet = duel.Sheet(questions=result()['questions'], answers=[0, '단답', '서술'])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            if deny_retry:
+                with pytest.raises(QuizError) as stopped:
+                    await table.grade_sheet(sheet, client)
+                assert stopped.value.code == 'busy' and not sheet.points
+            else:
+                await table.grade_sheet(sheet, client)
+                assert sheet.points == [10, 10, 10]
+
+    asyncio.run(run())
+    assert paths == ['/reserve', '/v1/quizzes/grade', '/reserve'] + ([] if deny_retry else ['/v1/quizzes/grade'])

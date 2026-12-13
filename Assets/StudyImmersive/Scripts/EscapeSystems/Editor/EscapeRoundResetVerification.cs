@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using CampusCommons.GrandLibrary;
 using CampusCommons.LibraryCharacter;
 using CampusCommons.StudyImmersive;
@@ -13,6 +14,30 @@ public static class EscapeRoundResetVerification
 {
     const string Pending="EscapeRoundResetVerificationPending";
     static EscapeGame game; static Player player; static Monster monster;
+    static Task login;
+    static bool StartRound(EscapeGame.Mode mode)
+    {
+        if (!game.BeginSelection(player)) return false;
+        EscapePdfVerification.PrepareFixture(game,mode);
+        return game.ChooseMode(mode);
+    }
+    static void ExitTimedRound()
+    {
+        // Exit with a nonzero score to test the reset, then restore the player's record.
+        var key = (string)typeof(EscapeGame).GetProperty("RecordKey",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(game);
+        bool hadRecord = PlayerPrefs.HasKey(key);
+        int best = game.BestTimeAttackRecord;
+        try { game.ExitToLobby(); }
+        finally
+        {
+            if (PlayerPrefs.GetInt(key,0) != best)
+            {
+                if (hadRecord) PlayerPrefs.SetInt(key,best);
+                else PlayerPrefs.DeleteKey(key);
+                PlayerPrefs.Save();
+            }
+        }
+    }
     static Door single, doubleDoor, locked; static GameObject oldWorld, oldLock;
     static Sheet[] oldSheets; static float start, originalLimit; static int stage;
     static void Check(bool value,string message){if(!value)throw new Exception(message);}
@@ -26,9 +51,13 @@ public static class EscapeRoundResetVerification
         if(stage==0)
         {
             if(Time.timeSinceLevelLoad<1.5f)return;
+            if(login==null){login=EscapePdfVerification.LoginFixtureAsync();return;}
+            if(!login.IsCompleted)return;
+            login.GetAwaiter().GetResult();
+            if(!Camera.main && Time.timeSinceLevelLoad<20)return;
             game=UnityEngine.Object.FindAnyObjectByType<EscapeGame>();player=UnityEngine.Object.FindAnyObjectByType<Player>();monster=UnityEngine.Object.FindAnyObjectByType<Monster>();
             Check(game && player && monster,"Missing game components");originalLimit=game.timeLimitSeconds;
-            Check(game.BeginSelection(player) && game.ChooseMode(EscapeGame.Mode.Easy),"First round failed to start");
+            Check(StartRound(EscapeGame.Mode.Easy),"First round failed to start");
             var doors=UnityEngine.Object.FindObjectsByType<Door>();single=doors.First(d=>d.hinge && !d.secondHinge);doubleDoor=doors.First(d=>d.hinge && d.secondHinge);locked=doors.First(d=>d.hinge && d!=single && d!=doubleDoor);
             single.Interact();doubleDoor.Interact();Check(locked.TryLock(600f,Resources.Load<Sprite>("EscapeItemIcons/Padlock")),"Could not lock test door");
             oldLock=locked.GetComponentsInChildren<Transform>(true).First(t=>t.name=="Temporary locked doorway").gameObject;
@@ -54,7 +83,7 @@ public static class EscapeRoundResetVerification
         }
         else if(stage==2 && Time.time-start>1.5f)
         {
-            Check(game.BeginSelection(player)&&game.ChooseMode(EscapeGame.Mode.Medium),"Second round failed to start");
+            Check(StartRound(EscapeGame.Mode.Medium),"Second round failed to start");
             Check(game.World && game.World.gameObject!=oldWorld && game.World.Coins==0 && !game.World.HasSpeedBoost && !game.World.BlocksMovement && game.World.ActiveBarrierCount==0,"World state persisted into second round");
             Check(game.Found==0 && game.Target==7 && game.ActiveNotebookCount==7 && !monster.IsAwakened && monster.picture.gameObject.activeSelf,"Second round was not fresh");
             Check(Closed(single)&&Closed(doubleDoor)&&Closed(locked),"A door stayed open or locked");
@@ -63,21 +92,25 @@ public static class EscapeRoundResetVerification
         }
         else if(stage==3 && Time.time-start>1.5f)
         {
-            game.timeLimitSeconds=.2f;Check(game.BeginSelection(player)&&game.ChooseMode(EscapeGame.Mode.TimeAttack),"Timed round failed to start");Next(4);
+            game.timeLimitSeconds=.2f;Check(StartRound(EscapeGame.Mode.TimeAttack),"Timed round failed to start");Next(4);
         }
         else if(stage==4 && Time.time-start>.4f)
         {
-            Check(!game.TimedOut && game.IsRunning && game.Remaining<=0 && !game.ReadyToExit,"Unlimited time attack ended at the legacy limit");var sheet=UnityEngine.Object.FindObjectsByType<Sheet>().First();Check(game.CollectSheet(sheet.gameObject)&&game.Found==1&&sheet.gameObject.activeSelf&&game.ActiveNotebookCount==5,"Time attack sheet did not respawn");game.ExitToLobby();Check(!game.TimedOut && game.World==null && game.Found==0,"Time attack round did not reset");game.timeLimitSeconds=originalLimit;Next(5);
+            Check(!game.TimedOut && game.IsRunning && game.Remaining<=0 && !game.ReadyToExit,"Unlimited time attack ended at the legacy limit");
+            var sheet=UnityEngine.Object.FindObjectsByType<Sheet>().First();
+            Check(game.CollectSheet(sheet.gameObject)&&game.Found==1&&sheet.gameObject.activeSelf&&game.ActiveNotebookCount==5,"Time attack sheet did not respawn");
+            ExitTimedRound();
+            Check(!game.TimedOut && game.World==null && game.Found==0,"Time attack round did not reset");game.timeLimitSeconds=originalLimit;Next(5);
         }
         else if(stage==5 && Time.time-start>1.5f)
         {
-            Check(game.BeginSelection(player)&&game.ChooseMode(EscapeGame.Mode.Easy),"Fourth round failed to start");
+            Check(StartRound(EscapeGame.Mode.Easy),"Fourth round failed to start");
             Check(game.Found==0 && game.Target==5 && !game.TimedOut && !game.Caught && !game.Completed && Closed(single)&&Closed(doubleDoor)&&Closed(locked),"Fourth round is not fresh");
             game.ExitToLobby();Next(6);
         }
         else if(stage==6 && Time.time-start>1.5f)
         {
-            game.timeLimitSeconds=.2f;Check(game.BeginSelection(player)&&game.ChooseMode(EscapeGame.Mode.TimeAttackDark),"Dark time attack failed to start");Check(game.IsDark&&game.Target==5,"Dark mode configuration missing");Next(7);
+            game.timeLimitSeconds=.2f;Check(StartRound(EscapeGame.Mode.TimeAttackDark),"Dark time attack failed to start");Check(game.IsDark&&game.Target==5,"Dark mode configuration missing");Next(7);
         }
         else if(stage==7 && Time.time-start>.4f)
         {
@@ -90,7 +123,7 @@ public static class EscapeRoundResetVerification
             try
             {
                 game.schoolGrid = null;
-                Check(game.BeginSelection(player) && game.ChooseMode(EscapeGame.Mode.Easy), "Round without a grid failed to start");
+                Check(StartRound(EscapeGame.Mode.Easy), "Round without a grid failed to start");
                 var spawn = monster.transform.position;
                 var sheet = UnityEngine.Object.FindObjectsByType<Sheet>().First(s => s.game == game);
                 Check(game.OpenSheet(sheet.gameObject), "Could not open sheet without a grid");

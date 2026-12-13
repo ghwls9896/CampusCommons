@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using CampusCommons.Account;
 using CampusCommons.Multiplayer;
+using CampusCommons.TeamShop;
 using UnityEngine;
 using Sunbox.Avatars;
 
@@ -42,6 +43,12 @@ namespace CampusCommons.GrandLibrary
         private AccountSession appearanceSession;
         private string appearanceUser, appearanceKey;
 
+        private readonly HashSet<string> paidGarments = new HashSet<string>(StringComparer.Ordinal);
+        // LobbyAppearance wire slot order matches LobbyAvatarStyle.
+        private static readonly SlotType[] LookSlots =
+            { SlotType.Top, SlotType.Bottom, SlotType.Shoes, SlotType.Glasses, SlotType.Hat };
+        private int appearanceGeneration;
+        private bool awaitingWallet;
         private bool firstSetupRequired;
         private bool deferFirstSetupSave;
         private bool loggedWaitingForAvatar;
@@ -58,6 +65,10 @@ namespace CampusCommons.GrandLibrary
             }
             avatar = avatarVisual.GetComponentInChildren<AvatarCustomization>(true);
             style = new LobbyAvatarStyle(avatarVisual.transform);
+            paidGarments.Clear();
+            foreach (var item in StyleShopCatalog.Build(avatarVisual.transform))
+                if (item.Clothing != null && item.Id != "clothing:Bottom:Pants")
+                    paidGarments.Add(item.Id);
             if (!avatar)
                 Debug.LogWarning("[CC-33/v5] Sunbox AvatarCustomization missing. First setup cannot open.");
             else
@@ -67,7 +78,7 @@ namespace CampusCommons.GrandLibrary
         // Keep #59's C-key editing. Initial setup cannot be bypassed using C/ESC.
         public void Toggle()
         {
-            if (!avatar || appearanceSession == null || !appearanceSession.IsAuthenticated)
+            if (awaitingWallet || !avatar || appearanceSession == null || !appearanceSession.IsAuthenticated)
                 return;
             if (firstSetupRequired)
             {
@@ -94,6 +105,7 @@ namespace CampusCommons.GrandLibrary
             if (session == null)
             {
                 loggedWaitingForAvatar = false;
+                awaitingWallet = false;
                 appearanceSession = null;
                 appearanceUser = appearanceKey = null;
                 currentAppearance = pendingAppearance = null;
@@ -117,12 +129,13 @@ namespace CampusCommons.GrandLibrary
             defaultAppearance ??= style.Capture();
             if (defaultAppearance == null) return;
 
-            if (appearanceSession != session || appearanceUser != session.UserId)
+            if (appearanceSession != session || appearanceUser != session.UserId ||
+                appearanceGeneration != session.SessionGeneration || (awaitingWallet && session.Shop != null))
             {
                 RestoreAppearance(session);
             }
 
-            if (pendingAppearance != null &&
+            if (!awaitingWallet && pendingAppearance != null &&
                 pendingAppearance.Matches(session.SavedAvatarAppearance))
             {
                 pendingAppearance = null;
@@ -151,6 +164,7 @@ namespace CampusCommons.GrandLibrary
         {
             appearanceSession = session;
             appearanceUser = session.UserId;
+            appearanceGeneration = session.SessionGeneration;
             appearanceKey = PendingKey(session);
             pendingAppearance = ReadPendingAppearance(appearanceKey);
             string firstSetupKey = FirstSetupPendingKeyPrefix + session.UserId;
@@ -161,6 +175,19 @@ namespace CampusCommons.GrandLibrary
             // First reset the prior account's appearance; never let account A's
             // clothing/skin leak into account B, including during relogin.
             style.Apply(defaultAppearance);
+
+            var cloud = session.SavedAvatarAppearance;
+            var source = pendingAppearance != null && pendingAppearance.HasSlots ? pendingAppearance : cloud;
+            var visible = FilterGarments(source, session.Shop);
+            awaitingWallet = session.Shop == null && !ReferenceEquals(source, visible);
+            if (awaitingWallet)
+            {
+                // Preserve the original selection while offline. Apply body/hair and safe starter slots
+                // for the preview, then restore purchased garments when this account's wallet arrives.
+                if (visible != null && !style.Apply(visible)) TryApplyPartialCloudAppearance(visible);
+                return;
+            }
+            if (pendingAppearance != null) pendingAppearance = FilterGarments(pendingAppearance, session.Shop);
 
             // #59 local unsent selection overrides the older cloud version.
             if (pendingAppearance != null && style.Apply(pendingAppearance))
@@ -181,7 +208,7 @@ namespace CampusCommons.GrandLibrary
             // 5-slot clothing arrays. Such data is NOT a completed avatar setup.
             // Preserve any usable fields IN MEMORY and open first setup to finish.
             // Never upload a repaired shape automatically.
-            LobbyAppearance savedOnServer = session.SavedAvatarAppearance;
+            LobbyAppearance savedOnServer = FilterGarments(cloud, session.Shop);
             if (savedOnServer != null)
             {
                 if (style.Apply(savedOnServer))
@@ -229,6 +256,36 @@ namespace CampusCommons.GrandLibrary
             currentAppearance = style.Capture();
             OpenFirstSetup(firstSetupKey,
                 unfinishedFirstSetup ? "unfinished local setup" : "no saved appearance");
+        }
+
+        private bool CanWear(SlotType slot, string name, ShopWallet wallet)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            string id = "clothing:" + slot + ":" + name;
+            bool paid = paidGarments.Contains(id) || (wallet?.PriceOf(id) ?? 0) > 0;
+            return !paid || wallet?.Owns(id) == true;
+        }
+
+        private LobbyAppearance FilterGarments(LobbyAppearance source, ShopWallet wallet)
+        {
+            if (source?.items == null) return source;
+            LobbyAppearance filtered = source;
+            for (int i = 0; i < Math.Min(source.items.Length, LookSlots.Length); i++)
+            {
+                if (CanWear(LookSlots[i], source.items[i], wallet)) continue;
+                if (ReferenceEquals(filtered, source))
+                    filtered = new LobbyAppearance {
+                        type = source.type, body = source.body, skin = source.skin, hair = source.hair,
+                        hair_color = source.hair_color, items = (string[])source.items.Clone(),
+                        colors = (int[])source.colors?.Clone()
+                    };
+                string starter = defaultAppearance.items[i];
+                if (string.IsNullOrEmpty(starter) || !CanWear(LookSlots[i], starter, null))
+                    starter = i == 0 ? "TShirt" : i == 1 ? "Pants" : i == 2 ? "Basketball Shoes" : "";
+                filtered.items[i] = starter;
+                if (filtered.colors != null && i < filtered.colors.Length) filtered.colors[i] = 0;
+            }
+            return filtered;
         }
 
         // Normalize only incomplete records. Complete cloud records never enter
@@ -352,7 +409,7 @@ namespace CampusCommons.GrandLibrary
         private bool SaveAppearance(bool force = false)
         {
             // Onboarding previews stay local until the user clicks Complete.
-            if (deferFirstSetupSave && !force) return false;
+            if (awaitingWallet || (deferFirstSetupSave && !force)) return false;
             if (appearanceSession == null || !appearanceSession.IsAuthenticated ||
                 appearanceUser != appearanceSession.UserId ||
                 string.IsNullOrEmpty(appearanceKey) || style == null) return false;
@@ -427,7 +484,8 @@ namespace CampusCommons.GrandLibrary
             var items = references != null ? references.AvailableClothingItems : null;
             if (items == null) return result;
             foreach (var item in items)
-                if (item != null && item.SlotType == slot && Compatible(item, gender))
+                if (item != null && item.SlotType == slot && Compatible(item, gender) &&
+                    CanWear(slot, item.Name, appearanceSession?.Shop))
                     result.Add(item);
             return result;
         }
@@ -435,7 +493,7 @@ namespace CampusCommons.GrandLibrary
         private ClothingItem SuitableClothing(SlotType slot, ClothingItem current,
             AvatarCustomization.AvatarGender gender)
         {
-            if (Compatible(current, gender)) return current;
+            if (Compatible(current, gender) && CanWear(slot, current.Name, appearanceSession?.Shop)) return current;
             var options = GetClothes(slot, gender);
             return options.Count > 0 ? options[0] : null;
         }

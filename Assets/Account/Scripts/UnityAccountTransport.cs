@@ -58,16 +58,27 @@ namespace CampusCommons.Account
     if(ct.IsCancellationRequested){completion.TrySetCanceled();yield break;}
     if(req.result!=UnityWebRequest.Result.Success)
     {
-     string code="connection_failed";try{var error=JsonUtility.FromJson<AuthError>(req.downloadHandler.text);if(!string.IsNullOrEmpty(error?.error_code))code=error.error_code;else{var envelope=JsonUtility.FromJson<ErrorEnvelope>(req.downloadHandler.text);if(!string.IsNullOrEmpty(envelope?.error?.code))code=envelope.error.code;}}catch{}
+     string code="connection_failed";try{var error=JsonUtility.FromJson<AuthError>(req.downloadHandler.text);if(!string.IsNullOrEmpty(error?.error_code))code=error.error_code;else{var envelope=JsonUtility.FromJson<ErrorEnvelope>(req.downloadHandler.text);if(!string.IsNullOrEmpty(envelope?.error?.code))code=envelope.error.code;else if(error?.code=="P0001" && error.message=="insufficient_coins")code="insufficient_coins";}}catch{}
      completion.TrySetException(new AccountException((int)req.responseCode,code));yield break;
     }
-    try{var text=req.downloadHandler.text;completion.TrySetResult(string.IsNullOrWhiteSpace(text)?Activator.CreateInstance<T>():JsonUtility.FromJson<T>(text));}
+    try
+    {
+     var text=req.downloadHandler.text;
+     if (typeof(T) == typeof(ShopWallet) || typeof(T) == typeof(AccountSession.RoundCoinReceipt))
+     {
+      // Preserve the negative sentinel when a response omits the coin amount.
+      var response = Activator.CreateInstance<T>();
+      JsonUtility.FromJsonOverwrite(text, response);
+      completion.TrySetResult(response);
+     }
+     else completion.TrySetResult(string.IsNullOrWhiteSpace(text)?Activator.CreateInstance<T>():JsonUtility.FromJson<T>(text));
+    }
     catch{completion.TrySetException(new AccountException(502,"invalid_response"));}
    }
    }finally{pending.Remove(abort);}
   }
   public void Dispose(){if(disposed)return;disposed=true;foreach(var abort in pending.ToArray())abort();pending.Clear();}
-  [Serializable] sealed class AuthError {public string error_code;}
+  [Serializable] sealed class AuthError {public string error_code,code,message;}
   [Serializable] sealed class ErrorEnvelope {public ErrorBody error;}
   [Serializable] sealed class ErrorBody {public string code;}
  }

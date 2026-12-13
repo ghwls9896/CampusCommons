@@ -4,3 +4,5 @@ pydantic==2.14.3
 pypdf==7.0.0
 uvicorn==0.54.0
 websockets==17.4
+python-multipart==0.0.34
+tzdata==2025.2; sys_platform == "win32"

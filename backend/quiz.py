@@ -1,10 +1,13 @@
 """PDF validation and the only module that talks to Gemini."""
+import asyncio
 import base64
 import copy
 import io
 import json
 import logging
 import re
+import time
+import unicodedata
 
 import httpx
 from typing import Annotated, Literal
@@ -84,7 +87,7 @@ class Generation(BaseModel):
     questions: list[Question] = Field(max_length=3)
 
 
-def pdf_page_count(data: bytes) -> int:
+def read_pdf(data: bytes) -> tuple[PdfReader, int]:
     if not data.startswith(b'%PDF-'):
         raise QuizError('invalid_pdf', '올바른 PDF 파일을 선택해 주세요.')
     try:
@@ -94,11 +97,15 @@ def pdf_page_count(data: bytes) -> int:
         pages = len(reader.pages)
         if pages == 0:
             raise ValueError('empty PDF')
-        return pages
+        return reader, pages
     except QuizError:
         raise
     except Exception as exc:
         raise QuizError('invalid_pdf', 'PDF를 읽을 수 없습니다. 파일을 다시 저장해 주세요.') from exc
+
+
+def pdf_page_count(data: bytes) -> int:
+    return read_pdf(data)[1]
 
 
 def validate_pdf(data: bytes) -> int:
@@ -153,7 +160,7 @@ def copy_note_object(value, writer: PdfWriter, memo: dict, seen=frozenset()):
 
 
 def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[bytes, int, int, int]:
-    total = pdf_page_count(data)
+    reader, total = read_pdf(data)
     if start is None and end is None:
         first, last = 1, total
     elif start is None or end is None or not re.fullmatch(r'[0-9]+', start) or not re.fullmatch(r'[0-9]+', end):
@@ -169,7 +176,6 @@ def select_pdf_range(data: bytes, start: str | None, end: str | None) -> tuple[b
         raise QuizError('page_range_too_large', '한 번에 선택할 수 있는 범위는 1000페이지까지입니다.')
     if first == 1 and last == total:
         return data, total, first, last
-    reader = PdfReader(io.BytesIO(data))
     writer = PdfWriter()
     note_types={'/Text','/FreeText','/Highlight','/Underline','/Squiggly','/StrikeOut',
                 '/Ink','/Line','/Square','/Circle','/Polygon','/PolyLine','/Caret','/Stamp'}
@@ -286,6 +292,48 @@ source_page는 첨부된 PDF의 첫 장을1로 센 페이지 번호, source_quot
 """
 
 
+# Only accept plain visible text. Any painting, XObject, optional layer, unknown
+# operator or annotation keeps the entire selected PDF on the multimodal path.
+_TEXT_OPS = frozenset(b"BT ET Tf Tj TJ Tm Td TD T* TL Tc Tw Tz Ts Tr ' \" q Q cm g rg k".split())
+
+
+def duel_text_part(data: bytes, pages: int) -> dict | None:
+    if pages > 40 or len(data) > 4 * 1024 * 1024:
+        return None
+    deadline = time.monotonic() + 0.35
+    def check_operator(op, args, cm, tm):
+        if (op not in _TEXT_OPS or (op == b'Tr' and args != [0])
+                or time.monotonic() > deadline):
+            raise ValueError('use original PDF')
+
+    try:
+        reader, count = read_pdf(data)
+        if count != pages or reader.trailer['/Root'].get('/AcroForm'):
+            return None
+        texts = []
+        size = 0
+        for page in reader.pages:
+            if page.get('/Annots') or page.rotation or time.monotonic() > deadline:
+                return None
+            text = page.extract_text(visitor_operand_before=check_operator).strip()
+            if (len(text) < 24 or not any(c.isalpha() for c in text)
+                    or any((unicodedata.category(c) in ('Cc', 'Co', 'Cs') and c not in '\t\n\r')
+                           or c == '\ufffd' for c in text)):
+                return None
+            size += len(text.encode('utf-8'))
+            if size > 96_000:
+                return None
+            texts.append(text)
+        # Keep page boundaries explicit, including the original order of the selection.
+        material = json.dumps(texts, ensure_ascii=False)
+        if len(material.encode('utf-8')) >= len(data) or time.monotonic() > deadline:
+            return None
+        return {'text': '선택한 PDF의 페이지별 본문(JSON 배열, 첫 원소가 1쪽):\n' + material}
+    except Exception:
+        # A text-extraction failure must not reject a previously supported PDF.
+        return None
+
+
 async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
                         client: httpx.AsyncClient, target_level: int | None = None) -> dict:
     instructions = PROMPT
@@ -296,10 +344,13 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
                          f'이 학습 수준({band})을 기준으로 쉬운 확인 → 적용 → 비교·추론의 '
                          '3개 단계를 구성하세요. 과목별 전문용어의 희소성으로 난이도를 높이지 마세요. '
                          '각 단계 제한 시간은 15/30/60초이며 자료가 달라도 같은 인지 부담과 답의 길이를 유지하세요.')
+    material = await asyncio.to_thread(duel_text_part, data, pages) if target_level is not None else None
+    if material is None:
+        material = {'inlineData': {'mimeType': 'application/pdf', 'data': base64.b64encode(data).decode('ascii')}}
     body = {
         'systemInstruction': {'parts': [{'text': instructions}]},
         'contents': [{'role': 'user', 'parts': [
-            {'inlineData': {'mimeType': 'application/pdf', 'data': base64.b64encode(data).decode('ascii')}},
+            material,
             {'text': f'이 PDF는 총 {pages}페이지입니다. 레벨 1, 2, 3 문제를 각 하나씩 생성하세요.'},
         ]}],
         'generationConfig': {
@@ -307,6 +358,8 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
             'responseFormat': {'text': {'mimeType': 'APPLICATION_JSON', 'schema': Generation.model_json_schema()}},
         },
     }
+    if target_level is not None and model == 'gemini-3.5-flash-lite':
+        body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'minimal'}
     return validate_quiz(await request_gemini(body,api_key,model,client),pages)
 
 
@@ -323,7 +376,7 @@ async def request_gemini(body: dict,api_key: str,model: str,client: httpx.AsyncC
     if not re.fullmatch(r'[a-zA-Z0-9._-]+',model):
         raise QuizError('server_configuration','서버의 AI 모델 설정을 확인해 주세요.',503)
     if model.startswith('gemini-3'):
-        body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'low'}
+        body['generationConfig'].setdefault('thinkingConfig', {'thinkingLevel': 'low'})
     try:
         response = await client.post(
             f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
@@ -334,14 +387,35 @@ async def request_gemini(body: dict,api_key: str,model: str,client: httpx.AsyncC
     except httpx.RequestError as exc:
         logger.warning('Gemini connection failed (%s)', type(exc).__name__)
         raise QuizError('provider_unavailable', 'AI 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.', 502) from exc
+    if response.is_error:
+        # Keep documents, keys and upstream error bodies out of logs.
+        logger.warning("Gemini generateContent returned HTTP %d (model=%s)", response.status_code, model)
     if response.status_code == 429:
         raise QuizError('quota_exceeded', 'Gemini 무료 요청 또는 토큰 한도에 도달했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.', 429)
     if response.status_code in (401, 403):
         raise QuizError('provider_access', '서버 관리자가 Gemini API 키와 모델 사용 권한을 확인해야 합니다.', 503)
     if response.status_code == 404:
         raise QuizError('model_unavailable', '서버의 Gemini 모델을 사용할 수 없습니다. 관리자에게 문의해 주세요.', 503)
+    if response.status_code == 413:
+        raise QuizError('provider_payload_too_large', 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.', 413)
+    if response.status_code in (400, 422):
+        try:
+            error = response.json().get('error')
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, dict):
+            if error.get('status') == 'FAILED_PRECONDITION':
+                message = str(error.get('message', '')).lower()
+                if any(term in message for term in ('location', 'country', 'region')):
+                    logger.warning('Gemini refused the server region')
+                    raise QuizError('provider_region', 'Gemini가 서버의 접속 지역을 허용하지 않습니다. 서버 관리자에게 알려 주세요.', 503)
+                raise QuizError('provider_precondition', '서버 관리자가 Gemini 프로젝트의 이용 조건을 확인해야 합니다.', 503)
+            details = error.get('details')
+            if isinstance(details, list) and any(isinstance(item, dict) and item.get('reason') == 'API_KEY_INVALID' for item in details):
+                raise QuizError('provider_access', '서버 관리자가 Gemini API 키를 확인해야 합니다.', 503)
+        raise QuizError('provider_invalid_request', 'AI가 요청 형식을 처리하지 못했습니다. 문제가 반복되면 서버 관리자에게 알려 주세요.', 502)
     if response.status_code >= 400:
-        raise QuizError('provider_unavailable', 'AI가 자료를 처리하지 못했습니다. 더 작은 PDF로 다시 시도해 주세요.', 502)
+        raise QuizError('provider_unavailable', 'AI 서비스가 요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', 502)
     try:
         candidate = response.json()['candidates'][0]
         if candidate.get('finishReason') != 'STOP':

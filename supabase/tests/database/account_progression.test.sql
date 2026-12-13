@@ -7,12 +7,17 @@ INSERT INTO auth.users(id,email,email_confirmed_at) VALUES
 DO $$ DECLARE target integer; r jsonb; BEGIN
  IF (SELECT level FROM public.player_progress WHERE user_id='11111111-1111-4111-8111-111111111111')<>1 THEN RAISE EXCEPTION 'new account not level1'; END IF;
  FOREACH target IN ARRAY ARRAY[5,10,15] LOOP
-  UPDATE public.player_progress SET level=target WHERE user_id='11111111-1111-4111-8111-111111111111';
+  UPDATE public.player_progress SET level=target,total_xp=(private.xp_thresholds())[target] WHERE user_id='11111111-1111-4111-8111-111111111111';
   r:=public.account_enter('11111111-1111-4111-8111-111111111111','새닉네임');
-  IF (r->>'level')::int<>target OR r->>'nickname'<>'새닉네임' OR r ? 'total_xp' OR r ? 'next_level_total_xp' THEN RAISE EXCEPTION 'invalid level-only profile %',r; END IF;
+  IF (r->>'level')::int<>target OR r->>'nickname'<>'새닉네임' OR
+     (r->>'total_xp')::int IS DISTINCT FROM (private.xp_thresholds())[target] OR
+     (r->>'next_level_total_xp')::int IS DISTINCT FROM (private.xp_thresholds())[least(target+1,15)] OR
+     (r->>'coins')::int IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'invalid progression profile %',r; END IF;
  END LOOP;
- UPDATE public.player_progress SET total_xp=999999 WHERE user_id='11111111-1111-4111-8111-111111111111';
- IF (SELECT level FROM public.player_progress WHERE user_id='11111111-1111-4111-8111-111111111111')<>15 THEN RAISE EXCEPTION 'XP changed level'; END IF;
+ BEGIN UPDATE public.player_progress SET total_xp=999999 WHERE user_id='11111111-1111-4111-8111-111111111111';
+ RAISE EXCEPTION 'XP above maximum accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE public.player_progress SET level=14 WHERE user_id='11111111-1111-4111-8111-111111111111';
+ RAISE EXCEPTION 'level below XP threshold accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
  IF (SELECT level FROM public.player_progress WHERE user_id='22222222-2222-4222-8222-222222222222')<>1 THEN RAISE EXCEPTION 'other account changed'; END IF;
  FOREACH target IN ARRAY ARRAY[-1,0,16,100] LOOP
   BEGIN UPDATE public.player_progress SET level=target WHERE user_id='11111111-1111-4111-8111-111111111111'; RAISE EXCEPTION 'invalid level accepted'; EXCEPTION WHEN check_violation THEN NULL; END;

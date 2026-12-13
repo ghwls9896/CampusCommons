@@ -1,4 +1,4 @@
-import type { Dependencies } from './handler.ts';
+import { authFailure, type Dependencies } from './handler.ts';
 
 const states = new Set(['studying', 'phone', 'other', 'away', 'drowsy']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -63,8 +63,8 @@ export function studyHandler(deps: Dependencies) {
   let userId: string;
   try {
    userId = await deps.authenticate(request);
-  } catch {
-   return reply({ error: { code: 'unauthorized' } }, 401);
+  } catch (error) {
+   return authFailure(error);
   }
 
   try {
