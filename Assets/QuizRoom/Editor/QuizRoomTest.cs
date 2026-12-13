@@ -143,6 +143,9 @@ namespace CampusCommons.Quiz.Editor
                         "The second player should open the board");
                     Check(board.GetComponentsInChildren<UnityEngine.UI.Button>().Any(b => b.name == "일어나기" && b.interactable),
                         "The seated player cannot interact with the classroom board");
+                    var labels = board.GetComponentsInChildren<UnityEngine.UI.Text>().Select(t => t.text).ToArray();
+                    Check(labels.Contains("PDF 선택하기") && !labels.Any(t => t.Contains("Google Gemini")),
+                        "The upload board should show the PDF picker without the old service banner");
                     Apply(Round("waiting", false));
                     step++; changed = Time.time; return;
                 }

@@ -21,6 +21,7 @@ from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
+GRADE_RETRY_DELAYS = (1, 3)  # Seconds between attempts within the same grading deadline.
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
 
 
@@ -312,6 +313,28 @@ class Duel:
         if not sheet.questions and sheet.generating is None:
             sheet.generating = asyncio.create_task(self.generate_sheet(rd, sheet))
 
+    async def grade_sheet(self, sheet, client):
+        if sheet.points:  # A manual retry can follow a successful grade for the other seat.
+            return
+        delays = iter(GRADE_RETRY_DELAYS)
+        async with asyncio.timeout(self.settings.grading_timeout + (90 if self.hosted_quiz else 0)):
+            while True:
+                try:
+                    # Re-enter the normal quota checks on every attempt. Never hold
+                    # a shared quiz/escape worker during backoff.
+                    async with self.worker:
+                        sheet.points, sheet.accuracies, sheet.feedback = await self.score(sheet, client)
+                    return
+                except QuizError as exc:
+                    if exc.code != 'provider_unavailable' or not 500 <= exc.status < 600:
+                        raise
+                    delay = next(delays, None)
+                    if delay is None:
+                        raise QuizError('provider_unavailable',
+                                        '채점이 지연되고 있습니다. 제출한 답안은 유지됩니다. 다시 시도를 눌러 주세요.',
+                                        exc.status) from exc
+                    await asyncio.sleep(delay)
+
     async def run_job(self, rd, phase):
         try:
             if phase == 'generating':
@@ -322,12 +345,8 @@ class Duel:
                 for sheet in rd.sheets:
                     sheet.generating = None
             else:
-                async def grade(sheet, client):
-                    if not sheet.points:
-                        async with self.worker, asyncio.timeout(self.settings.grading_timeout + (90 if self.hosted_quiz else 0)):
-                            sheet.points, sheet.accuracies, sheet.feedback = await self.score(sheet, client)
                 async with httpx.AsyncClient() as client:
-                    outcomes = await asyncio.gather(*(grade(sheet, client) for sheet in rd.sheets),
+                    outcomes = await asyncio.gather(*(self.grade_sheet(sheet, client) for sheet in rd.sheets),
                                                     return_exceptions=True)
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
