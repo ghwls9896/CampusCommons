@@ -298,7 +298,7 @@ def test_third_account_cannot_take_either_chair_or_change_a_running_match(game):
 
 @pytest.mark.parametrize('failures', [1, 2])
 def test_partial_generation_retries_only_missing_questions(game, monkeypatch, failures):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (.01, .02))
+    monkeypatch.setattr(duel, 'GENERATION_RETRY_DELAYS', (.01, .02))
     with game.open():
         game.generation_failures = failures
         game.prepare()
@@ -311,7 +311,7 @@ def test_partial_generation_retries_only_missing_questions(game, monkeypatch, fa
 
 
 def test_invalid_pdf_replacement_keeps_ready_questions_and_allows_retry(game, monkeypatch):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (0, 0))
+    monkeypatch.setattr(duel, 'GENERATION_RETRY_DELAYS', (0, 0))
     with game.open():
         game.generation_failures = 3
         game.prepare()
@@ -339,7 +339,7 @@ def test_leaving_during_generation_cancels_old_job_before_seat_reuse(game):
 
 
 def test_retry_keeps_successful_pdf_and_reuses_answers_after_grading_failure(game, monkeypatch):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (0, 0))
+    monkeypatch.setattr(duel, 'GENERATION_RETRY_DELAYS', (0, 0))
     with game.open():
         game.generation_failures = 3
         game.prepare()
@@ -368,9 +368,9 @@ def play_with_distinct_answers(game):
         assert game.move(user, 3, text='정답').is_success
 
 
-@pytest.mark.parametrize('failures', [1, 2, 3])
+@pytest.mark.parametrize('failures', [1, 2, 3, 4])
 def test_temporary_grading_failure_retries_only_failed_sheet(game, monkeypatch, failures):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (.01, .02))
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.01, .02, .03))
     grade = game.grade
     calls = []
 
@@ -383,9 +383,9 @@ def test_temporary_grading_failure_retries_only_failed_sheet(game, monkeypatch, 
     game.grade = intermittent
     with game.open():
         play_with_distinct_answers(game)
-        if failures == 3:
+        if failures == 4:
             error = game.wait('error')
-            assert calls.count('정답') == 3 and '답안' in error['message']
+            assert calls.count('정답') == 4 and '답안' in error['message']
             assert not error['can_upload'] and not error['results']
             assert game.retry().is_success
         results = game.wait('results')
@@ -398,7 +398,7 @@ def test_temporary_grading_failure_retries_only_failed_sheet(game, monkeypatch, 
 
 
 def test_temporary_grading_failure_does_not_bypass_budget(game, monkeypatch):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (.01, .02))
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.01, .02, .03))
     game.daily_limit = 4  # Two documents plus the first two grading requests.
     calls = []
 
@@ -414,7 +414,7 @@ def test_temporary_grading_failure_does_not_bypass_budget(game, monkeypatch):
 
 
 def test_leaving_cancels_pending_grade_retry(game, monkeypatch):
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (.25, .25))
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.25, .25, .25))
     calls = []
     both_called = threading.Event()
 
