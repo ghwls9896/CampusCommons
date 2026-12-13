@@ -13,10 +13,10 @@ namespace CampusCommons.Account
         static readonly Color Ink = new Color(.035f, .095f, .094f);
         Texture2D libraryArt, shade, bookMark;
         Font displayFace;
-        GUIStyle titleFace, headingFace, copyFace, smallFace, entryFace, tabFace, actionFace;
+        GUIStyle titleFace, artCaptionFace, headingFace, copyFace, smallFace, entryFace, tabFace, actionFace;
         bool resending;
         Vector2 accessScroll;
-        float formX, formWidth, rowY;
+        float formX, formWidth, rowY, formScale;
 
         GUIStyle Face(Font font, int size, Color color, FontStyle weight = FontStyle.Normal)
         {
@@ -36,19 +36,18 @@ namespace CampusCommons.Account
             headingFace = Face(korean, 38, Cream, FontStyle.Bold);
             copyFace = Face(korean, 16, Cream);
             copyFace.wordWrap = true;
+            artCaptionFace = new GUIStyle(copyFace);
             smallFace = Face(korean, 15, Muted);
             tabFace = Face(korean, 17, Cream, FontStyle.Bold);
             tabFace.alignment = TextAnchor.MiddleCenter;
             actionFace = new GUIStyle(tabFace);
             actionFace.normal.textColor = Ink;
-            entryFace = new GUIStyle(GUI.skin.textField) {
+            entryFace = new GUIStyle {
                 font = korean, fontSize = 19, alignment = TextAnchor.MiddleLeft,
-                padding = new RectOffset(15, 15, 2, 2), border = new RectOffset()
+                richText = false, wordWrap = false, clipping = TextClipping.Clip
             };
-            foreach (var state in new[] { entryFace.normal, entryFace.hover, entryFace.active, entryFace.focused }) {
-                state.background = null;
+            foreach (var state in new[] { entryFace.normal, entryFace.hover, entryFace.active, entryFace.focused })
                 state.textColor = Cream;
-            }
             shade = new Texture2D(1, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
             for (int y = 0; y < 128; y++)
                 shade.SetPixel(0, y, new Color(.012f, .048f, .049f, .94f * Mathf.Pow(1 - y / 127f, 1.65f)));
@@ -107,27 +106,47 @@ namespace CampusCommons.Account
                 ScaleMode.StretchToFill, true, 0, Gold, 0, 0);
         }
 
+        float Px(float units) => units * formScale;
+
+        void SetFormScale(float scale)
+        {
+            if (formScale == scale) return;
+            formScale = scale;
+            int Size(float units) => Mathf.Max(1, Mathf.RoundToInt(Px(units)));
+            headingFace.fontSize = Size(38);
+            copyFace.fontSize = Size(16);
+            smallFace.fontSize = Size(15);
+            tabFace.fontSize = actionFace.fontSize = Size(17);
+            entryFace.fontSize = Size(19);
+            entryFace.padding = new RectOffset(Size(15), Size(15), Size(2), Size(2));
+        }
+
         void DrawSignIn()
         {
             PrepareAccessArt();
             var original = GUI.matrix;
             bool wasEnabled = GUI.enabled;
-            // Work in design units even on Retina. Narrow windows stack the artwork above the form.
             float scale = Mathf.Max(.25f, Mathf.Min(Screen.height / 800f, Screen.width / 510f));
             float w = Screen.width / scale, h = Screen.height / scale;
             bool wide = w / h >= 1.22f;
-            GUI.matrix = original * Matrix4x4.Scale(new Vector3(scale, scale, 1));
+            SetFormScale(scale);
             try {
                 float side = Mathf.Clamp(w * .365f, 430, 640);
-                float top = wide ? 0 : Mathf.Min(h * .25f, 260);
-                float edge = wide ? w - side : 0;
-                Rect art = wide ? new Rect(0, 0, edge, h) : new Rect(0, 0, w, top);
-                DrawLibrary(art, wide);
-                Rect panelRect = new Rect(edge, top, w - edge, h - top);
+                float top = wide ? 0 : Mathf.Round(Px(Mathf.Min(h * .25f, 260)));
+                float edge = wide ? Mathf.Round(Px(w - side)) : 0;
+                // Text editing, caret and mouse hit testing all use the same screen-space rect.
+                GUI.matrix = Matrix4x4.identity;
+                Rect panelRect = Rect.MinMaxRect(edge, top, Screen.width, Screen.height);
                 Paint(panelRect, Ink);
-                if (wide) Paint(new Rect(edge, 0, 2, h), Gold);
-                else Paint(new Rect(0, top, w, 2), Gold);
                 DrawAccessPanel(panelRect);
+
+                // Keep the illustration opaque and separate from the editable layer.
+                GUI.enabled = wasEnabled;
+                GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
+                Rect art = wide ? new Rect(0, 0, edge / scale, h) : new Rect(0, 0, w, top / scale);
+                DrawLibrary(art, wide);
+                if (wide) Paint(new Rect(art.xMax, 0, 2, h), Gold);
+                else Paint(new Rect(0, art.yMax, w, 2), Gold);
             }
             finally { GUI.matrix = original; GUI.enabled = wasEnabled; }
         }
@@ -154,7 +173,7 @@ namespace CampusCommons.Account
                 GUI.Label(new Rect(inset, y, r.width - 2 * inset, textHeight), "Campus", titleFace);
                 GUI.Label(new Rect(inset, y + textHeight * .80f, r.width - 2 * inset, textHeight), "Commons", titleFace);
                 Paint(new Rect(inset + 3, r.yMax - 64, 38, 2), Gold);
-                GUI.Label(new Rect(inset + 54, r.yMax - 82, 200, 38), "황혼의 대도서관", copyFace);
+                GUI.Label(new Rect(inset + 54, r.yMax - 82, 200, 38), "황혼의 대도서관", artCaptionFace);
             } else {
                 titleFace.fontSize = Mathf.RoundToInt(Mathf.Min(50, r.width / 9));
                 GUI.Label(new Rect(inset, r.yMax - 82, r.width - inset * 2, 68), "Campus Commons", titleFace);
@@ -182,22 +201,27 @@ namespace CampusCommons.Account
             var page = gate.Page;
             bool entering = page == Page.LoadingProfile;
             bool tabs = !entering && (IsLogin(page) || page == Page.Signup);
-            float width = Mathf.Min(406, panelRect.width - 76);
-            float rows = entering ? (gate.Busy ? 270 : 340) : (page == Page.Signup ? 550 : 492);
-            float top = Mathf.Max(24, (panelRect.height - rows) * .5f);
-            // The content can scroll when an OS window is unusually short or an error wraps.
-            Rect window = new Rect(panelRect.x + (panelRect.width - width) / 2 - 9,
-                panelRect.y + top, width + 28, panelRect.height - top - 16);
+            formWidth = Mathf.Min(Px(406), panelRect.width - Px(76));
+            float rows = Px(entering ? (gate.Busy ? 270 : 340) : (page == Page.Signup ? 550 : 492));
+            formX = panelRect.center.x - formWidth * .5f;
+            float top = panelRect.y + Mathf.Max(Px(24), (panelRect.height - rows) * .5f);
+            rowY = top + Px(1);
             string message = !gate.Configured ? "계정 연결 설정이 필요합니다. 프로젝트의 계정 설정을 확인해 주세요." : gate.Message;
-            float messageHeight = string.IsNullOrEmpty(message) ? 0 : copyFace.CalcHeight(new GUIContent(message), width);
-            accessScroll = GUI.BeginScrollView(window, accessScroll, new Rect(0, 0, width + 9, rows + messageHeight), false, false);
+            float messageHeight = string.IsNullOrEmpty(message) ? 0 : copyFace.CalcHeight(new GUIContent(message), formWidth);
+            float available = panelRect.yMax - top - Px(16);
+            bool scroll = rows + messageHeight > available;
+            if (scroll) {
+                // Even in short windows keep the content origin at the panel, never at (0, 0).
+                var content = new Rect(formX - Px(9), top, formWidth + Px(9), rows + messageHeight);
+                var window = new Rect(content.x, top, content.width + 20, available);
+                accessScroll = GUI.BeginScrollView(window, accessScroll, content, false, false);
+            } else accessScroll = Vector2.zero;
             try {
-                formX = 9; formWidth = width; rowY = 1;
-                Book(formX + 18, rowY + 15, .81f);
-                Paint(new Rect(formX + 48, rowY + 16, formWidth - 48, 1), new Color(.68f, .57f, .36f, .55f));
-                rowY += 43;
+                Book(formX + Px(18), rowY + Px(15), Px(.81f));
+                Paint(new Rect(formX + Px(48), rowY + Px(16), formWidth - Px(48), Px(1)), new Color(.68f, .57f, .36f, .55f));
+                rowY += Px(43);
                 GUI.Label(Row(57), AccessTitle(page), headingFace);
-                rowY += 12;
+                rowY += Px(12);
                 if (entering) DrawEntryProgress();
                 else {
                     GUI.enabled = GUI.enabled && !gate.Busy && gate.Configured;
@@ -205,14 +229,14 @@ namespace CampusCommons.Account
                     DrawFields(page);
                 }
                 GUI.enabled = true;
-                if (!string.IsNullOrEmpty(message)) GUI.Label(Row(messageHeight + 8), message, copyFace);
-            } finally { GUI.EndScrollView(); }
+                if (!string.IsNullOrEmpty(message)) GUI.Label(new Rect(formX, rowY, formWidth, messageHeight + Px(8)), message, copyFace);
+            } finally { if (scroll) GUI.EndScrollView(); }
         }
 
         Rect Row(float height)
         {
-            var rect = new Rect(formX, rowY, formWidth, height);
-            rowY += height;
+            var rect = new Rect(formX, rowY, formWidth, Px(height));
+            rowY = rect.yMax;
             return rect;
         }
 
@@ -228,43 +252,43 @@ namespace CampusCommons.Account
         {
             var row = Row(43);
             float half = row.width / 2;
-            Paint(new Rect(row.x, row.yMax - 1, row.width, 1), new Color(.25f, .35f, .32f));
+            Paint(new Rect(row.x, row.yMax - Px(1), row.width, Px(1)), new Color(.25f, .35f, .32f));
             for (int i = 0; i < 2; i++) {
                 bool login = i == 0, active = login == IsLogin(page);
                 var hit = new Rect(row.x + half * i, row.y, half, row.height);
-                if (active) Paint(new Rect(hit.x, hit.yMax - 3, half, 3), Gold);
+                if (active) Paint(new Rect(hit.x, hit.yMax - Px(3), half, Px(3)), Gold);
                 tabFace.normal.textColor = active ? Gold : Muted;
                 GUI.Label(hit, login ? "로그인" : "회원가입", tabFace);
                 if (GUI.Button(hit, GUIContent.none, GUIStyle.none) && !active)
                     Navigate(login ? Page.Login : Page.Signup);
             }
-            rowY += 17;
+            rowY += Px(17);
         }
 
         string AccessField(string caption, string value, bool secret = false)
         {
             GUI.Label(Row(27), caption, smallFace);
             var box = Row(46);
-            GUI.SetNextControlName(caption);
             bool focused = GUI.GetNameOfFocusedControl() == caption;
             Paint(box, focused ? new Color(.105f, .20f, .19f) : new Color(.065f, .15f, .145f));
-            Paint(new Rect(box.x, box.yMax - 1.5f, box.width, 1.5f), focused ? Gold : new Color(.30f, .42f, .38f));
+            Paint(new Rect(box.x, box.yMax - Px(1.5f), box.width, Px(1.5f)), focused ? Gold : new Color(.30f, .42f, .38f));
+            GUI.SetNextControlName(caption);
             string result = secret ? GUI.PasswordField(box, value, '●', 128, entryFace) : GUI.TextField(box, value, 254, entryFace);
-            rowY += 10;
+            rowY += Px(10);
             return result;
         }
 
         bool Submit(string title)
         {
-            rowY += 5;
+            rowY += Px(5);
             Rect hit = Row(49);
             bool hover = hit.Contains(Event.current.mousePosition) && GUI.enabled;
             Color brass = hover ? new Color(1, .87f, .60f) : Gold;
             Paint(hit, brass);
-            Paint(new Rect(hit.x, hit.y, hit.width, 1.5f), Cream);
+            Paint(new Rect(hit.x, hit.y, hit.width, Px(1.5f)), Cream);
             if (gate.Busy && !resending) DrawSpinner(hit.center, Ink);
             else GUI.Label(hit, title, actionFace);
-            rowY += 13;
+            rowY += Px(13);
             var ev = Event.current;
             bool enter = GUI.enabled && ev.type == EventType.KeyDown && (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter) && string.IsNullOrEmpty(UnityEngine.Input.compositionString);
             if (enter) ev.Use();
@@ -281,7 +305,7 @@ namespace CampusCommons.Account
             return GUI.Button(hit, GUIContent.none, GUIStyle.none);
         }
 
-        static void DrawSpinner(Vector2 center, Color color)
+        void DrawSpinner(Vector2 center, Color color)
         {
             if (Event.current.type != EventType.Repaint) return;
             const int count = 12;
@@ -290,8 +314,8 @@ namespace CampusCommons.Account
                 float turn = (float)i / count;
                 float angle = turn * Mathf.PI * 2;
                 float intensity = 1 - Mathf.Repeat(phase - turn, 1);
-                float radius = 1.3f + intensity * .8f;
-                Vector2 point = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 9;
+                float radius = Px(1.3f + intensity * .8f);
+                Vector2 point = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * Px(9);
                 color.a = .23f + .77f * intensity;
                 GUI.DrawTexture(new Rect(point.x - radius, point.y - radius, 2 * radius, 2 * radius),
                     Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, color, 0, radius);
@@ -355,12 +379,12 @@ namespace CampusCommons.Account
             var track = Row(6);
             Paint(track, new Color(.15f, .25f, .23f));
             float half = track.width * .5f;
-            Paint(new Rect(track.x, track.y, half, 6), Gold);
+            Paint(new Rect(track.x, track.y, half, track.height), Gold);
             if (loading) {
-                float x = half + Mathf.PingPong(Time.unscaledTime * 95, half - 40);
-                Paint(new Rect(track.x + x, track.y, 40, 6), Cream);
+                float x = half + Mathf.PingPong(Time.unscaledTime * Px(95), half - Px(40));
+                Paint(new Rect(track.x + x, track.y, Px(40), track.height), Cream);
             }
-            rowY += 8;
+            rowY += Px(8);
             var captions = Row(32);
             GUI.Label(captions, "계정 인증", smallFace);
             GUI.Label(new Rect(captions.x + half, captions.y, half, captions.height), "프로필 연결", smallFace);
