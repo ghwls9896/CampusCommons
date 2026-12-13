@@ -82,7 +82,28 @@ public static class EscapeRoundResetVerification
         else if(stage==7 && Time.time-start>.4f)
         {
             Check(!game.TimedOut&&game.IsRunning&&!game.ReadyToExit,"Dark time attack ended at legacy limit");game.ExitToLobby();game.timeLimitSeconds=originalLimit;Check(!game.IsDark&&player.enabled&&game.World==null,"Dark mode did not restore lobby");
-            Debug.Log("ESCAPE_ROUND_RESET_PASS doors, locks, world, items, sheets, monster, success, unlimited bright/dark time attack and lobby restore");Finish(0);
+            Next(8);
+        }
+        else if(stage==8 && Time.time-start>1.5f)
+        {
+            var grid = game.schoolGrid;
+            try
+            {
+                game.schoolGrid = null;
+                Check(game.BeginSelection(player) && game.ChooseMode(EscapeGame.Mode.Easy), "Round without a grid failed to start");
+                var spawn = monster.transform.position;
+                var sheet = UnityEngine.Object.FindObjectsByType<Sheet>().First(s => s.game == game);
+                Check(game.OpenSheet(sheet.gameObject), "Could not open sheet without a grid");
+                Check(game.SubmitAnswer(game.CurrentCorrectAnswer == 0 ? 1 : 0), "Wrong answer rejected without a grid");
+                Check(monster.IsAwakened && monster.transform.position == spawn, "Missing grid should wake the monster in place");
+                Check(game.ContinueQuestion(), "Could not continue after wrong answer without a grid");
+            }
+            finally
+            {
+                game.schoolGrid = grid;
+                game.ExitToLobby();
+            }
+            Debug.Log("ESCAPE_ROUND_RESET_PASS doors, locks, world, items, sheets, monster, success, unlimited bright/dark time attack, lobby restore and missing grid");Finish(0);
         }
     }
     catch(Exception ex){Debug.LogException(ex);Finish(1);}}

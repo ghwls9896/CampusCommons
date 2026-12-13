@@ -10,6 +10,7 @@ namespace CampusCommons.StudyImmersive
         EscapeGame game;
         AudioSource source;
         bool started, paused;
+        float fade;
 
         public static void Create(EscapeGame owner, Transform parent)
         {
@@ -25,12 +26,12 @@ namespace CampusCommons.StudyImmersive
             music.source.clip = Resources.Load<AudioClip>("EscapeSounds/FinalChase");
         }
 
-        void Update()
+        void LateUpdate()
         {
             if (!game || !source) return;
-            if (!game.IsRunning || game.IsEnded)
+            if (!game.IsRunning || game.IsEnded || game.IsDark)
             {
-                source.Stop(); source.volume = 0f; started = false; paused = false;
+                source.Stop(); fade = 0; source.volume = 0f; started = false; paused = false;
                 return;
             }
             if (!started && game.ReadyToExit)
@@ -44,8 +45,9 @@ namespace CampusCommons.StudyImmersive
                 if (!paused) { source.Pause(); paused = true; }
                 return;
             }
-            if (paused) { source.UnPause(); paused = false; }
-            source.volume = Mathf.MoveTowards(source.volume, MaximumVolume, MaximumVolume * Time.deltaTime / FadeSeconds);
+            if (paused) { source.volume = fade * RoomMusic.Gain; source.UnPause(); paused = false; }
+            fade = Mathf.MoveTowards(fade, MaximumVolume, MaximumVolume * Time.deltaTime / FadeSeconds);
+            source.volume = fade * RoomMusic.Gain;
         }
     }
 }
