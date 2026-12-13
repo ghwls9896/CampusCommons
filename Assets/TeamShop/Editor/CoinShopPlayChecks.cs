@@ -199,7 +199,12 @@ namespace CampusCommons.TeamShop.Editor
                 inventory.SetOpen(false);
                 await Until(() => UnityEngine.Object.FindAnyObjectByType<StyleShopNpc>());
                 var open = typeof(StyleShopRuntime).GetMethod("SetOpen", Private);
+                player.SetFirstPerson(true);
                 open.Invoke(shop, new object[] { true });
+                typeof(Player).GetMethod("Update", Private).Invoke(player, null);
+                Check(shop.IsOpen && player.IsFirstPerson && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+                    "First-person shop should leave the pointer available");
+                player.SetFirstPerson(false);
                 Check(shop.PriceLabel(Fx).Contains("100"), "server price missing");
                 var hold = fixture.hold = new TaskCompletionSource<bool>();
                 fixture.loseReceipt = true;

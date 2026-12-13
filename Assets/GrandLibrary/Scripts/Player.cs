@@ -207,8 +207,11 @@ namespace CampusCommons.GrandLibrary
                 // and see the skybox instead of being limited to a downward view.
                 pitch=Mathf.Clamp(pitch-Input.GetAxisRaw("Mouse Y")*2,-55,60);
             }
-            Cursor.visible=!looking;
-            Cursor.lockState=looking?CursorLockMode.Locked:CursorLockMode.None;
+            // The shop keeps a free pointer in LateUpdate. Avoid recentering it on every drag frame.
+            var shop = CampusCommons.TeamShop.StyleShopRuntime.Instance;
+            bool capture = looking && !(shop && shop.IsOpen);
+            Cursor.visible = !capture;
+            Cursor.lockState = capture ? CursorLockMode.Locked : CursorLockMode.None;
             nearest=null; float distance=1.65f;
             foreach(var seat in seats)
             {
