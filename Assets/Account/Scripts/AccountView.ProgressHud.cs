@@ -41,6 +41,9 @@ namespace CampusCommons.Account
             var seat = LobbyStudyWebcam.Instance;
             var rect = ProgressBounds(Screen.width, Screen.height, Screen.safeArea, seat && seat.ShowsSeatHud,
                 localPlayer && localPlayer.currentSpace == Portal.Space.Escape);
+            if (localPlayer && localPlayer.TryGetComponent(out LibraryInventoryUI inventory) &&
+                inventory.OwnsInput && rect.Overlaps(LibraryInventoryUI.PanelBounds(Screen.width, Screen.height, out _, out _)))
+                return;
             float scale = rect.width / HudWidth;
             var matrix = GUI.matrix;
             GUI.matrix = Matrix4x4.TRS(new Vector3(rect.x, rect.y, 0), Quaternion.identity, Vector3.one * scale);
