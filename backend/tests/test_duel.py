@@ -343,6 +343,81 @@ def test_retry_keeps_successful_pdf_and_reuses_answers_after_grading_failure(gam
         assert all(r['score'] == 30 for r in game.wait('results')['results'])
 
 
+def play_with_distinct_answers(game):
+    game.prepare()
+    game.wait('playing')
+    for user in (0, 1):
+        assert game.move(user, 1, choice=0).is_success
+        assert game.move(user, 2, text='정답' if user == 0 else '다른 답').is_success
+        assert game.move(user, 3, text='정답').is_success
+
+
+@pytest.mark.parametrize('failures', [1, 2, 3])
+def test_temporary_grading_failure_retries_only_failed_sheet(game, monkeypatch, failures):
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.01, .02))
+    grade = game.grade
+    calls = []
+
+    async def intermittent(answers, *args):
+        calls.append(answers[0].answer)
+        if calls[-1] == '정답' and calls.count('정답') <= failures:
+            raise QuizError('provider_unavailable', 'temporary', 502)
+        return await grade(answers, *args)
+
+    game.grade = intermittent
+    with game.open():
+        play_with_distinct_answers(game)
+        if failures == 3:
+            error = game.wait('error')
+            assert calls.count('정답') == 3 and '답안' in error['message']
+            assert not error['can_upload'] and not error['results']
+            assert game.retry().is_success
+        results = game.wait('results')
+        assert results['round_id'] == game.round_id
+        assert [r['score'] for r in results['results']] == [30, 25]
+        assert game.state(1)['review'][1]['answer'] == '다른 답'
+        assert game.retry().json()['phase'] == 'results'
+        assert calls.count('정답') == failures + 1 and calls.count('다른 답') == 1
+        assert len(game.generated) == 2
+
+
+def test_temporary_grading_failure_does_not_bypass_budget(game, monkeypatch):
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.01, .02))
+    game.daily_limit = 4  # Two documents plus the first two grading requests.
+    calls = []
+
+    async def unavailable(answers, *args):
+        calls.append(answers[0].answer)
+        raise QuizError('provider_unavailable', 'temporary', 502)
+
+    game.grade = unavailable
+    with game.open():
+        play_with_distinct_answers(game)
+        assert '한도' in game.wait('error')['message']
+        assert sorted(calls) == ['다른 답', '정답']
+
+
+def test_leaving_cancels_pending_grade_retry(game, monkeypatch):
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (.25, .25))
+    calls = []
+    both_called = threading.Event()
+
+    async def unavailable(answers, *args):
+        calls.append(answers[0].answer)
+        if len(calls) == 2:
+            both_called.set()
+        raise QuizError('provider_unavailable', 'temporary', 502)
+
+    game.grade = unavailable
+    with game.open():
+        play_with_distinct_answers(game)
+        assert both_called.wait(2)
+        assert game.state(0)['phase'] == 'grading'
+        assert game.leave(0).is_success
+        time.sleep(.35)
+        assert len(calls) == 2 and game.state(1)['phase'] == 'waiting'
+
+
 def test_duel_uses_same_daily_ai_budget_as_existing_quiz(game):
     game.daily_limit = 2
     with game.open():
