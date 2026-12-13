@@ -15,12 +15,21 @@ namespace CampusCommons.Account
         readonly GUIContent hudLevelText = new GUIContent(), hudXpText = new GUIContent(), hudWalletText = new GUIContent();
         float hudFill, coinTextWidth;
 
+        bool SeatedInLiarRoom()
+        {
+            if (!localPlayer || localPlayer.currentSpace != Portal.Space.Mafia) return false;
+            if (!liarRoom) liarRoom = FindAnyObjectByType<LiarGame.LiarGameMafiaRoom>();
+            return liarRoom && liarRoom.IsSeated;
+        }
+
         void DrawProgressHud()
         {
             var session = gate.Session;
             var profile = session?.Profile;
             if (Event.current.type != EventType.Repaint || !gate.Ready || session == null ||
                 !session.IsAuthenticated || profile == null || profile.user_id != session.UserId) return;
+
+            if (SeatedInLiarRoom()) return;
 
             if (hudLevel == null)
             {

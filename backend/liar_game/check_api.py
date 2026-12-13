@@ -275,7 +275,10 @@ class UnityApiChecks(unittest.TestCase):
         session = self.upload()
         roles = []
         for common_index, liar_index in [(0, 0), (1, 5)]:
-            with patch.object(service.secrets, "randbelow", side_effect=[common_index, liar_index]) as draw,                     patch.object(service, "prepare_dialogue", side_effect=lambda *args: generated_round()) as generate:
+            with (
+                patch.object(service.secrets, "randbelow", side_effect=[common_index, liar_index]) as draw,
+                patch.object(service, "prepare_dialogue", return_value=generated_round()) as generate,
+            ):
                 start = self.client.post("/api/start", json={
                     "session_id": session, "first_concept": "Stack", "second_concept": "Queue",
                 })
@@ -550,7 +553,7 @@ class UnityApiChecks(unittest.TestCase):
         body = {"session_id": token, "first_concept": "Stack", "second_concept": "Queue"}
         preparing, release = Event(), Event()
 
-        def slow_model(*args):
+        def slow_model(*args, client=None):
             preparing.set()
             if not release.wait(timeout=5):
                 raise TimeoutError("test did not release the generation")

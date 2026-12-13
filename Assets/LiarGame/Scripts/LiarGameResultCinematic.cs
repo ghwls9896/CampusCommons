@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using UnityEngine;
 
 namespace CampusCommons.LiarGame
@@ -7,362 +6,192 @@ namespace CampusCommons.LiarGame
     [DisallowMultipleComponent]
     public sealed class LiarGameResultCinematic : MonoBehaviour
     {
-        [Serializable]
-        private struct Shot
-        {
-            public float yaw;
-            [Min(.1f)] public float distance;
-            public float height;
-            internal Shot(float yaw, float distance, float height)
-            {
-                this.yaw = yaw;
-                this.distance = distance;
-                this.height = height;
-            }
-        }
-
-        private enum Beat { Idle, LowAngle, Left, Right, Rear, AwaitingResult }
-
-        [Header("Camera shots relative to the selected NPC")]
-        [SerializeField] private Shot lowAngle = new(0, 2.9f, -.48f);
-        [SerializeField] private Shot left = new(85, 3.35f, .5f);
-        [SerializeField] private Shot right = new(-85, 3.35f, .5f);
-        [SerializeField] private Shot rear = new(170, 3.25f, 1.1f);
-        [SerializeField] private Shot finalFront = new(0, 2.85f, .10f);
-        [SerializeField, Min(.05f)] private float lowAngleMoveSeconds = 3f;
-        [SerializeField, Min(.05f)] private float leftHoldSeconds = 1.5f;
-        [SerializeField, Min(.05f)] private float rightHoldSeconds = 1.5f;
-        [SerializeField, Min(.05f)] private float rearHoldSeconds = 1.5f;
-        [SerializeField, Range(35, 55)] private float closeUpFieldOfView = 41f;
-
-        [Header("Optional audio clips")]
-        [SerializeField] private AudioSource musicSource;
-        [SerializeField] private AudioSource effectSource;
-        [SerializeField] private AudioClip tensionMusic;
-        [SerializeField] private AudioClip arrivalSound;
-        [SerializeField] private AudioClip correctSound;
-        [SerializeField] private AudioClip incorrectSound;
-        [SerializeField, Range(0, 1)] private float musicVolume = .34f;
-        [SerializeField, Range(0, 1)] private float effectVolume = .62f;
-        [SerializeField, Range(0, 1)] private float sharedMusicGain = .30f;
-
-        private readonly List<(AudioSource source, float original, float lowered)> duckedMusic = new();
+        private enum Beat { Idle, LowAngle, Left, Right, Rear, Front }
+        private const float Approach = 3f;
+        private const float Hold = 1.5f;
+        private const float Verdict = Approach + 3 * Hold;
+        private const float CloseFov = 41;
         private LiarGame3DStage stage;
-        private Camera shotCamera;
-        private Pose originalPose;
-        private Pose openingPose;
-        private float originalFieldOfView;
-        private float cameraClearance;
+        private LiarGameScreen screen;
+        private LiarGameBackend.VoteResponse vote;
         private LiarGame3DStage.RevealTarget target;
-        private readonly Pose[] poses = new Pose[5];
+        private Camera shotCamera;
+        private Pose opening, pose;
+        private float originalFov;
         private Beat beat;
-        private double beatStartedAt;
-        private int npcIndex;
-        private bool correct;
-        private Action<string> setSubtitle;
-        private Action onResultReady;
-        private AudioSource playingMusic;
-        private AudioSource playingEffects;
+        private double start;
+        private bool ready;
+        private AudioSource effects;
+        private AudioClip pulse, impact, success, failure;
 
-        internal void Begin(LiarGame3DStage stage, int index, bool correct,
-            Action<string> onSubtitle, Action onReady)
+        internal void Begin(LiarGame3DStage room, LiarGameScreen view, LiarGameBackend.VoteResponse result)
         {
             if (beat != Beat.Idle) return;
-            beat = Beat.LowAngle;
-            npcIndex = index;
-            this.correct = correct;
-            this.stage = stage;
-            setSubtitle = onSubtitle;
-            onResultReady = onReady;
+            stage = room;
+            screen = view;
+            vote = result;
+            start = Time.unscaledTimeAsDouble;
+            Physics.SyncTransforms();
+            if (!stage.BeginReveal(vote.chosen, out shotCamera, out target))
+            {
+                FinishWithoutCamera();
+                return;
+            }
+            originalFov = shotCamera.fieldOfView;
+            LateUpdate();
+        }
 
+        private void LateUpdate()
+        {
+            if (!screen || vote == null) return;
             try
             {
-                if (!isActiveAndEnabled || !stage
-                    || !stage.TryGetRevealTarget(index, out var camera, out target))
-                {
-                    PrepareResultFallback();
-                    return;
-                }
-
-                originalPose = new Pose(camera.transform.position, camera.transform.rotation);
-                originalFieldOfView = camera.fieldOfView;
-                cameraClearance = camera.nearClipPlane + .14f * stage.CinematicScale;
-                Physics.SyncTransforms();
-                if (!TryPlaceShot(camera, lowAngle, out poses[0], approach: true)
-                    || !TryPlaceShot(camera, left, out poses[1])
-                    || !TryPlaceShot(camera, right, out poses[2])
-                    || !TryPlaceShot(camera, rear, out poses[3])
-                    || !TryPlaceShot(camera, finalFront, out poses[4]))
-                {
-                    PrepareResultFallback();
-                    return;
-                }
-
-                shotCamera = camera;
-                stage.SetRevealCameraControl(true);
-                camera.transform.SetPositionAndRotation(openingPose.position, openingPose.rotation);
-                beatStartedAt = Time.unscaledTimeAsDouble;
-                setSubtitle?.Invoke("나는…");
-                StartTensionMusic();
+                if (shotCamera && shotCamera.isActiveAndEnabled && stage)
+                    Play((float)(Time.unscaledTimeAsDouble - start));
+                else FinishWithoutCamera();
             }
             catch (Exception error)
             {
-                Recover(error);
+                Debug.LogWarning("[LiarGame] 검거 연출 중단 " + error.Message, this);
+                FinishWithoutCamera();
             }
         }
 
-        private bool TryPlaceShot(Camera camera, Shot shot, out Pose pose, bool approach = false)
+        // Find a clear spot for each original cut separately. A blocked chair
+        // should not skip the other views or reveal the answer early.
+        private bool Place(Beat next, float yaw, float distance, float height)
         {
             float scale = stage.CinematicScale;
-            bool room = scale < 1f;
-            int attempts = approach ? 9 : room ? 18 : 6;
-            for (int attempt = 0; attempt < attempts; attempt++)
+            float radius = shotCamera.nearClipPlane + .14f * scale;
+            bool approach = next == Beat.LowAngle;
+            for (int i = 0; i < 24; i++)
             {
-                // Offset the opening approach to either side when another NPC obscures it.
-                int lift = approach ? attempt : attempt % 6;
-                int angle = approach ? attempt : attempt / 6;
-                float yaw = shot.yaw + ((angle + 1) / 2) * (angle % 2 == 0 ? -14f : 14f);
-                float height = shot.height * scale;
-                if (!approach) height += lift * .40f * scale;
-                else if (room && height < -.025f) height = Mathf.Min(-.025f, height + lift * .05f);
-                pose = FrameShot(camera, yaw, shot.distance * scale, height);
-                Pose start = pose;
-                if (approach)
-                {
-                    Vector3 outward = Vector3.ProjectOnPlane(pose.position - target.Focus, target.Up).normalized;
-                    Vector3 position = pose.position + outward * (3.4f * scale);
-                    start = new Pose(position, Quaternion.LookRotation(target.Focus - position, target.Up));
-                    if (!stage.IsRevealPathClear(position, position, cameraClearance)
-                        || !stage.IsRevealViewClear(position, target.Focus, npcIndex))
-                        continue;
-                }
-
-                if (!stage.IsRevealPathClear(start.position, pose.position, cameraClearance)
-                    || !stage.IsRevealViewClear(pose.position, target.Focus, npcIndex))
-                    continue;
-
-                if (approach) openingPose = start;
+                float offset = (i / 6) switch { 1 => -16f, 2 => 16f, 3 => -30f, _ => 0 };
+                var direction = Quaternion.AngleAxis(yaw + offset, target.Up) * target.Front;
+                float lift = height + (i % 6) * .42f;
+                Vector3 size = target.Body.size;
+                float span = Mathf.Max(size.y * 1.48f, Mathf.Max(size.x, size.z) * 1.36f / Mathf.Max(.5f, shotCamera.aspect));
+                float framing = span / (2 * Mathf.Tan(CloseFov * .5f * Mathf.Deg2Rad));
+                Vector3 position = target.Focus + direction * Mathf.Max(distance * scale, framing) + target.Up * (lift * scale);
+                Vector3 from = approach ? position + direction * (3.4f * scale) : position;
+                if (!stage.IsRevealPathClear(from, position, radius) ||
+                    !stage.IsRevealViewClear(position, target.Focus, vote.chosen) ||
+                    (approach && !stage.IsRevealViewClear(from, target.Focus, vote.chosen))) continue;
+                opening = new Pose(from, Quaternion.LookRotation(target.Focus - from, target.Up));
+                pose = new Pose(position, Quaternion.LookRotation(target.Focus - position, target.Up));
                 return true;
             }
-            pose = default;
             return false;
         }
 
-        private Pose FrameShot(Camera camera, float yaw, float distance, float height)
+        private void Play(float elapsed)
         {
-            Vector3 direction = Quaternion.AngleAxis(yaw, target.Up) * target.Front;
-            var axis = new Vector3(Mathf.Abs(direction.x), Mathf.Abs(direction.y), Mathf.Abs(direction.z));
-            float clearance = Vector3.Dot(target.Body.center - target.Focus, direction)
-                + Vector3.Dot(target.Body.extents, axis) + camera.nearClipPlane + .40f * stage.CinematicScale;
-            float slope = Mathf.Tan(closeUpFieldOfView * .5f * Mathf.Deg2Rad);
-            float apparentSize = Mathf.Max(target.Body.size.y * .86f,
-                target.Body.size.x * .78f / Mathf.Max(.35f, camera.aspect));
-            Vector3 position = target.Focus + direction * Mathf.Max(distance, clearance, apparentSize / (2 * slope))
-                + target.Up * height;
-            return new Pose(position, Quaternion.LookRotation(target.Focus - position, target.Up));
-        }
-
-        private void Update()
-        {
-            if (beat is Beat.Idle or Beat.AwaitingResult) return;
-
-            try
+            Beat next = elapsed < Approach ? Beat.LowAngle : elapsed < Approach + Hold ? Beat.Left :
+                elapsed < Approach + 2 * Hold ? Beat.Right : elapsed < Verdict ? Beat.Rear : Beat.Front;
+            float age = next == Beat.LowAngle ? elapsed : elapsed - (Approach + ((int)next - (int)Beat.Left) * Hold);
+            if (next != beat)
             {
-                if (!shotCamera || !shotCamera.isActiveAndEnabled || !stage)
+                beat = next;
+                bool clear = next switch
                 {
-                    PrepareResultFallback();
-                    return;
-                }
-
-                double duration = Mathf.Max(.05f, beat switch
-                {
-                    Beat.LowAngle => lowAngleMoveSeconds,
-                    Beat.Left => leftHoldSeconds,
-                    Beat.Right => rightHoldSeconds,
-                    _ => rearHoldSeconds
-                });
-                double elapsed = Time.unscaledTimeAsDouble - beatStartedAt;
-                if (beat == Beat.LowAngle)
-                {
-                    float progress = Mathf.Clamp01((float)(elapsed / duration));
-                    float blend = Mathf.SmoothStep(0, 1, progress);
-                    Pose goal = poses[0];
-                    Vector3 position = Vector3.Lerp(openingPose.position, goal.position, blend);
-                    if (!stage.IsRevealPathClear(shotCamera.transform.position, position, cameraClearance))
-                    {
-                        PrepareResultFallback();
-                        return;
-                    }
-                    shotCamera.transform.SetPositionAndRotation(position,
-                        Quaternion.Slerp(openingPose.rotation, goal.rotation, blend));
-                    shotCamera.fieldOfView = Mathf.Lerp(originalFieldOfView, closeUpFieldOfView, blend);
-                }
-
-                if (elapsed < duration) return;
-                // Base each cut on its scheduled time so frame rounding does not accumulate.
-                double cutTime = beatStartedAt + duration;
-                switch (beat)
-                {
-                    case Beat.LowAngle:
-                        PlayEffect(arrivalSound);
-                        CutTo(Beat.Left, 1, "라이어가…", cutTime);
-                        break;
-                    case Beat.Left: CutTo(Beat.Right, 2, "라이어가…", cutTime); break;
-                    case Beat.Right: CutTo(Beat.Rear, 3, "라이어가…", cutTime); break;
-                    case Beat.Rear: CutTo(Beat.AwaitingResult, 4, Verdict, cutTime); break;
-                }
+                    Beat.LowAngle => Place(next, 0, 2.9f, -.48f),
+                    Beat.Left => Place(next, 85, 3.35f, .5f),
+                    Beat.Right => Place(next, -85, 3.35f, .5f),
+                    Beat.Rear => Place(next, 170, 3.25f, 1.1f),
+                    _ => Place(next, 0, 2.85f, .34f)
+                };
+                if (!clear && !Place(next, 0, 3.4f, .65f))
+                    opening = pose = new Pose(shotCamera.transform.position, shotCamera.transform.rotation);
+                screen.ShowVerdictBeat(next == Beat.Front ? (vote.correct ? "맞아!!!" : "아니야!!!")
+                    : next == Beat.LowAngle ? "나는…" : "라이어가…", vote, next == Beat.Front);
+                try { PlaySound(next); }
+                catch (Exception error) { Debug.LogWarning("[LiarGame] 효과음 재생 실패 " + error.Message, this); }
             }
-            catch (Exception error)
-            {
-                Recover(error);
-            }
+            float blend = next == Beat.LowAngle ? Mathf.SmoothStep(0, 1, elapsed / Approach) : 1;
+            shotCamera.transform.SetPositionAndRotation(Vector3.Lerp(opening.position, pose.position, blend),
+                Quaternion.Slerp(opening.rotation, pose.rotation, blend));
+            shotCamera.fieldOfView = Mathf.Lerp(originalFov, CloseFov, blend);
+            screen.SetVerdictEffects(elapsed, age, next == Beat.Front);
+            if (ready || next != Beat.Front || age < .45f) return;
+            ready = true;
+            screen.WaitForResultClick();
         }
 
-        private string Verdict => correct
-            ? "맞아!!!"
-            : "아니야!!!";
-
-        private void CutTo(Beat next, int index, string text, double cutTime)
+        private void FinishWithoutCamera()
         {
-            Pose pose = poses[index];
-            if (!stage.IsRevealPathClear(pose.position, pose.position, cameraClearance)
-                || !stage.IsRevealViewClear(pose.position, target.Focus, npcIndex))
-            {
-                PrepareResultFallback();
-                return;
-            }
-
-            shotCamera.transform.SetPositionAndRotation(pose.position, pose.rotation);
-            shotCamera.fieldOfView = closeUpFieldOfView;
-            beat = next;
-            beatStartedAt = cutTime;
-            if (next == Beat.AwaitingResult)
-            {
-                EnterResultHold();
-                return;
-            }
-            setSubtitle?.Invoke(text);
-        }
-
-        private void EnterResultHold()
-        {
-            beat = Beat.AwaitingResult;
-            StopTensionMusic();
-            try
-            {
-                PlayEffect(correct ? correctSound : incorrectSound);
-            }
-            catch (Exception error)
-            {
-                Debug.LogWarning($"[LiarGame] 결과 효과음을 재생하지 못했습니다. {error.Message}", this);
-            }
-
-            Action ready = onResultReady;
-            onResultReady = null;
-            setSubtitle?.Invoke(Verdict);
-            ready?.Invoke();
-        }
-
-        private void Recover(Exception error)
-        {
-            Debug.LogWarning($"[LiarGame] 결과 연출을 진행할 수 없어 결과 확인으로 이동합니다. {error.Message}", this);
-            PrepareResultFallback();
-        }
-
-        private void PrepareResultFallback()
-        {
-            RestoreCamera();
-            EnterResultHold();
+            screen.ShowVerdictBeat(vote.correct ? "맞아!!!" : "아니야!!!", vote, true);
+            ResetShot();
+            ready = true;
+            screen.WaitForResultClick();
         }
 
         internal bool ConfirmResult()
         {
-            if (beat != Beat.AwaitingResult) return false;
-            ResetCinematic();
+            if (!ready) return false;
+            ResetShot();
             return true;
         }
 
-        private void OnDisable()
+        private void ResetShot()
         {
-            if (gameObject.activeInHierarchy && beat != Beat.Idle)
-            {
-                if (beat == Beat.AwaitingResult) RestoreCamera();
-                else PrepareResultFallback();
-            }
-            else ResetCinematic();
-
-            if (playingEffects) playingEffects.Stop();
-        }
-
-        private void ResetCinematic()
-        {
+            if (stage) stage.EndPortrait();
+            if (effects) effects.Stop();
             beat = Beat.Idle;
-            setSubtitle = null;
-            onResultReady = null;
-            RestoreCamera();
-            StopTensionMusic();
+            vote = null;
+            ready = false;
         }
 
-        private void RestoreCamera()
+        private void OnDisable() => ResetShot();
+
+        // Short, local two-dimensional cues. No scene audio or system volume changes.
+        private void PlaySound(Beat next)
         {
-            if (shotCamera)
+            if (!effects)
             {
-                shotCamera.transform.SetPositionAndRotation(originalPose.position, originalPose.rotation);
-                shotCamera.fieldOfView = originalFieldOfView;
+                effects = gameObject.AddComponent<AudioSource>();
+                effects.playOnAwake = false;
+                effects.spatialBlend = 0;
+                effects.volume = .40f;
+                pulse = Cue("Heartbeat", .55f, 93, 79);
+                impact = Cue("Spotlight", .42f, 167, 82, 52);
+                success = Cue("Caught", 1.22f, 392, 523, 659, 784);
+                failure = Cue("Escaped", 1.22f, 370, 330, 277, 220);
             }
-            shotCamera = null;
-            if (stage) stage.SetRevealCameraControl(false);
-            stage = null;
-        }
-
-        private void StopTensionMusic()
-        {
-            if (playingMusic) playingMusic.Stop();
-            foreach (var (source, original, lowered) in duckedMusic)
+            effects.PlayOneShot(next switch
             {
-                if (source && Mathf.Approximately(source.volume, lowered)) source.volume = original;
-            }
-            duckedMusic.Clear();
+                Beat.Left or Beat.Right or Beat.Rear => pulse,
+                Beat.Front => vote.correct ? success : failure,
+                _ => impact
+            });
         }
 
-        private void StartTensionMusic()
+        private static AudioClip Cue(string name, float duration, params float[] notes)
         {
-            if (!tensionMusic || musicVolume <= 0) return;
-            if (!playingMusic) playingMusic = GetLocalSource(musicSource, "Liar cinematic music", playingEffects);
-            foreach (var source in FindObjectsByType<AudioSource>())
+            const int rate = 24000;
+            var samples = new float[(int)(rate * duration)];
+            for (int n = 0; n < notes.Length; n++)
             {
-                if (source == playingMusic || source == playingEffects || !source.isPlaying
-                    || !source.loop || source.spatialBlend > .1f || source.mute) continue;
-                float lowered = source.volume * sharedMusicGain;
-                duckedMusic.Add((source, source.volume, lowered));
-                source.volume = lowered;
+                int first = (int)(n * rate * (notes.Length == 2 ? .19f : .098f));
+                float decay = notes[n] < 200 ? 20 : 5;
+                for (int i = first; i < samples.Length; i++)
+                {
+                    float t = (i - first) / (float)rate;
+                    float wave = 2 * Mathf.PI * notes[n] * (t + (decay > 10 ? .014f * (1 - Mathf.Exp(-24 * t)) : 0));
+                    float env = Mathf.Min(1, t * 250) * Mathf.Exp(-decay * t);
+                    samples[i] += .35f * env * (Mathf.Sin(wave) + .32f * Mathf.Sin(2 * wave) + .14f * Mathf.Sin(3 * wave));
+                }
             }
-
-            playingMusic.clip = tensionMusic;
-            playingMusic.volume = musicVolume;
-            playingMusic.loop = true;
-            playingMusic.Play();
+            var clip = AudioClip.Create(name, samples.Length, 1, rate, false);
+            clip.SetData(samples, 0);
+            return clip;
         }
 
-        private void PlayEffect(AudioClip clip)
+        private void OnDestroy()
         {
-            if (!clip || effectVolume <= 0) return;
-            if (!playingEffects) playingEffects = GetLocalSource(effectSource, "Liar cinematic effects", playingMusic);
-            playingEffects.PlayOneShot(clip, effectVolume);
-        }
-
-        private AudioSource GetLocalSource(AudioSource configured, string objectName, AudioSource other)
-        {
-            if (configured && configured != other && configured.isActiveAndEnabled
-                && configured.transform.IsChildOf(transform) && !configured.isPlaying)
-                return configured;
-
-            var child = new GameObject(objectName);
-            child.transform.SetParent(transform, false);
-            var source = child.AddComponent<AudioSource>();
-            source.playOnAwake = false;
-            source.spatialBlend = 0;
-            return source;
+            if (pulse) Destroy(pulse);
+            if (impact) Destroy(impact);
+            if (success) Destroy(success);
+            if (failure) Destroy(failure);
         }
     }
 }

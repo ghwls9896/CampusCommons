@@ -8,10 +8,13 @@ import secrets
 import unicodedata
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from threading import Lock
 from time import perf_counter
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
@@ -94,6 +97,8 @@ class Round:
     comparison: dict
     progress: int = 1
     chosen: int | None = None
+    sources: tuple[str, str] = ('', '')
+    answer_pattern: re.Pattern | None = None
 
 
 @dataclass
@@ -568,7 +573,14 @@ def parse_model_response(envelope):
 GEMMA_ENDPOINT = "https://petercwy1217--study-liar-gemma-inference.us-east.modal.run/v1/chat/completions"
 
 
-def llm_json(config, prompt, *, schema, temperature, max_tokens, timeout):
+def model_client(config):
+    # Reuse TLS only within this turn. Never keep a container warm or share cookies across rooms.
+    if config[0] == GEMMA_ENDPOINT and config[2] == "gemma-4-E4B-it":
+        return httpx.Client(follow_redirects=False, trust_env=False)
+    return nullcontext()
+
+
+def llm_json(config, prompt, *, schema, temperature, max_tokens, timeout, client=None):
     url, key, model = config
     body = {
         "model": model,
@@ -598,6 +610,19 @@ def llm_json(config, prompt, *, schema, temperature, max_tokens, timeout):
             headers["Modal-Key"], headers["Modal-Secret"] = key.split(":", 1)
     elif key:
         headers["Authorization"] = f"Bearer {key}"
+    if client is not None:
+        try:
+            response = client.post(url, json=body, headers=headers, timeout=timeout)
+        except httpx.TimeoutException as error:
+            raise TimeoutError("Model timed out") from error
+        except httpx.HTTPError as error:
+            raise OSError("Model connection failed") from error
+        if not response.is_success:
+            raise urllib.error.HTTPError(url, response.status_code, "Model request failed", {}, None)
+        try:
+            return parse_model_response(response.json())
+        except (json.JSONDecodeError, UnicodeError) as error:
+            raise ModelResponseError("json_format") from error
     request = urllib.request.Request(
         url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers, method="POST"
     )
@@ -670,7 +695,7 @@ def find_clue_issues(lines, answer_pattern, *, preserved=()):
     return issues
 
 
-def dialogue_model_call(config, prompt, keys, *, review, retry, timeout):
+def dialogue_model_call(config, prompt, keys, *, review, retry, timeout, client=None):
     properties = {}
     for key in keys:
         field_schema = {"type": "boolean" if review else "string"}
@@ -689,7 +714,7 @@ def dialogue_model_call(config, prompt, keys, *, review, retry, timeout):
     return llm_json(
         config, prompt, schema=schema, temperature=0 if review else (0.4 if retry else 0.2),
         max_tokens=128 if review else max(180, len(keys) * 78),
-        timeout=timeout,
+        timeout=timeout, client=client,
     )
 
 
@@ -742,14 +767,24 @@ def dialogue_prompt(keys, tasks, sources, *, candidates=None, feedback=None):
 요청된 키와 문자열만 있는 JSON 객체를 반환해.{examples}{retry}"""
 
 
-def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, answer_pattern):
+class ExtraCancelled(Exception):
+    """The team has already finished while the previous model call was in flight."""
+
+
+def clue_key(text):
+    return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', text).casefold())
+
+
+def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, answer_pattern, *,
+                     previous=(), stop=None, client=None):
     clue_keys = tuple(str(number) for number in range(1, len(NAMES) + 1))
     tasks = {
         key: f"{'B' if index == liar else 'A'}에 배정된 개념의 사실을 말해. {PERSONAS[index]}"
         for index, key in enumerate(clue_keys)
     }
-    tasks.update(COMPARISON_TASKS)
-    if all("풀이표에서 직접 읽은 값:" in source for source in (source_a, source_b)):
+    if not previous:
+        tasks.update(COMPARISON_TASKS)
+    if not previous and all("풀이표에서 직접 읽은 값:" in source for source in (source_a, source_b)):
         tasks["common_explanation"] = "A의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["liar_explanation"] = "B의 풀이표에서 한 수열을 골라 위치와 값을 구체적으로 설명해."
         tasks["difference"] = "양쪽 풀이 예의 중간 수열 값이나 위치를 실제 숫자로 대조해. 알고리즘 일반론은 추측하지 마."
@@ -765,7 +800,7 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             # The first row is often identical for both algorithms. Give each NPC
             # one position in a subsequent row so its clue can distinguish the two traces.
             row = rows[1 + index % (len(rows) - 1)]
-            position = index % 3
+            position = (index + int(bool(previous))) % 3
             label = ("첫", "둘째", "끝")[position]
             table_clues[key] = f"{row[0]}번째 수열의 {label} 값은 {row[position + 1]}이다."
             tasks[key] += f" 확인할 표의 사실은 ‘{table_clues[key]}’야."
@@ -785,48 +820,71 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
     isolated = config[2] == "gemma-4-E4B-it"
 
+    def draft_groups(keys, repair):
+        if not keys:
+            return []
+        if not isolated:
+            return [keys]
+        # Each speaker sees only the evidence for their concept. After a partial failure
+        # retry each missing speaker separately, without replacing approved neighbours.
+        speakers = [k for k in keys if k in clue_keys]
+        if repair:
+            groups = [[k] for k in speakers]
+        else:
+            minority = str(liar + 1)
+            groups = [[k for k in speakers if k != minority], [k for k in speakers if k == minority]]
+        groups.append([k for k in keys if k not in clue_keys])
+        return [group for group in groups if group]
+
+    def speaker_prompt(keys, retry):
+        reference = draft_sources[1 if keys[0] == str(liar + 1) else 0]
+        angles = ("핵심 특징", "행동과 결과", "작동 순서", "활용 사례", "성립 조건", "일상적인 풀이")
+        roles = []
+        for key in keys:
+            index = int(key) - 1
+            angle = table_clues.get(key, angles[index])
+            detail = retry.get(key, "")
+            if isinstance(detail, tuple):
+                detail = f"{detail[0]} 원래 뜻을 유지해: {detail[1]}"
+            roles.append(f"{key}: {PERSONAS[index]} {angle} {detail}".strip())
+        if all(k in table_clues for k in keys):
+            reference = "번호별로 지정한 수열 위치와 숫자를 그대로 써. 다른 값은 추측하지 마."
+        return (f"[자료]\n{reference}\n[번호별 말투와 초점]\n" + "\n".join(roles)
+                + "\n친구들이 같이 공부하다가 자기 말로 힌트를 주는 장면이야. 번호마다 근거에 있는 사실 하나만 "
+                  "20~55자 한 문장으로 말해. 자료에 없는 예시는 만들지 마. 제시어, 역할, 자료, 번호는 말하지 마. "
+                  "교과서체와 존댓말 대신 ‘더라’, ‘거든’, ‘잖아’, ‘해 봐’ 같은 편한 반말로 말끝을 다양하게 써. "
+                  "가능하면 서로 다른 단서를 골라. 위 번호를 키로 하고 대사만 값으로 적은 JSON 객체를 반환해.")
+
     def ask(keys, *, candidates=None, retry=None):
-        if isolated and candidates is None and len(keys)>1 and any(k in clue_keys for k in keys):
-            pieces = [[k] for k in keys if k in clue_keys]
-            explanations = [k for k in keys if k not in clue_keys]
-            if explanations:
-                pieces.append(explanations)
-            result = {}
-            for group in pieces:
-                part = ask(group, retry={k: retry[k] for k in group if retry and k in retry})
-                if part:
-                    result.update({k: part[k] for k in group if k in part})
-            return result
+        if stop is not None and stop.is_set():
+            raise ExtraCancelled()
         review = candidates is not None
         stage = "review" if review else "generate"
         remaining = DIALOGUE_BUDGET_SECONDS - (perf_counter() - started)
         if remaining <= 0:
             report(stage, "deadline", keys)
             return None
-        prompt = dialogue_prompt(
-            keys, tasks, sources if review else draft_sources, candidates=candidates, feedback=retry
-        )
         if isolated and not review and keys[0] in clue_keys:
-            key = keys[0]
-            index = int(key) - 1
-            reference = draft_sources[int(index == liar)]
-            angle = ("한 줄 요약", "행동과 결과", "작동 순서", "자료 속 활용 사례",
-                     "성립 조건", "일상적인 풀이")[index]
-            if key in table_clues:
-                reference = table_clues[key]
-                angle = "제시된 한 가지 위치와 값만 그대로 말하기"
-            elif "풀이표에서 직접 읽은 값:" in reference:
-                angle = "풀이표 한 줄에서 첫째·둘째·끝 중 한 위치의 숫자를 그대로 들어 예시를 설명하는 것"
-            prompt = (
-                f"[자료]\n{reference}\n[말투] {PERSONAS[index]}\n"
-                f"개념 이름이나 자료를 언급하지 말고 자료에 쓰인 사실 하나를 한국어 반말로 설명해. "
-                f"가능하면 {angle}에 집중하고 20~55자 한 문장으로 써. JSON 키는 {key}. "
-                + str((retry or {}).get(key, ""))
+            prompt = speaker_prompt(keys, retry)
+        else:
+            prompt = dialogue_prompt(
+                keys, tasks, sources if review else draft_sources, candidates=candidates, feedback=retry
             )
+        if previous and review:
+            prior = {str(line['speaker'] + 1): line['text'] for line in previous}
+            prompt += ("\n[첫 턴의 발언] " + json.dumps(prior, ensure_ascii=False) +
+                       "\n같은 번호의 첫 발언과 같은 사실만 바꿔 말한 경우도 false야. 새로운 조건이나 예시가 있어야 해.")
+        elif previous:
+            # A speaker only sees clues for its own concept.
+            assigned = {int(key) - 1 == liar for key in keys}
+            prior = [line["text"] for line in previous if (line["speaker"] == liar) in assigned]
+            prompt += ("\n이미 말한 단서: " + json.dumps(prior, ensure_ascii=False) +
+                       "\n앞선 문장을 반복하지 말고 같은 자료 속 다른 특징, 조건이나 예시를 한 문장으로 말해.")
         before = perf_counter()
         try:
             reply = dialogue_model_call(
-                config, prompt, keys, review=review, retry=bool(retry), timeout=min(remaining, 35 if review else (110 if isolated else 60))
+                config, prompt, keys, review=review, retry=bool(retry), client=client,
+                timeout=min(remaining, 35 if review else (110 if isolated else 60))
             )
         except ModelResponseError as error:
             report(stage, error.reason, keys)
@@ -841,14 +899,14 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     perf_counter() - before, ",".join(keys))
         return reply
 
-    for _ in range(MAX_DIALOGUE_ATTEMPTS):
+    for attempt in range(MAX_DIALOGUE_ATTEMPTS):
         if perf_counter() - started >= DIALOGUE_BUDGET_SECONDS:
             break
         missing = [key for key in tasks if key not in confirmed and key not in pending_review]
-        if missing:
-            draft = ask(missing, retry={key: feedback[key] for key in missing if key in feedback})
+        for group in draft_groups(missing, repair=attempt > 0):
+            draft = ask(group, retry={key: feedback[key] for key in group if key in feedback})
             if draft is not None:
-                for key in missing:
+                for key in group:
                     entry = draft.get(key)
                     text = entry.strip().strip('“”"').strip() if isinstance(entry, str) else ""
                     if not text:
@@ -865,6 +923,17 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                 {key: text for key, text in pending_review.items() if key in clue_keys},
                 answer_pattern, preserved=[confirmed[key] for key in clue_keys if key in confirmed],
             )
+            if previous or isolated:
+                used = {clue_key(line["text"]) for line in previous}
+                used.update(clue_key(confirmed[k]) for k in clue_keys if k in confirmed)
+                for key, text in pending_review.items():
+                    if key not in clue_keys:
+                        continue
+                    normalized = clue_key(text)
+                    if normalized in used:
+                        repeated = answer_pattern.sub("이 개념", text)
+                        issues[key] = ("duplicate", f"‘{repeated}’와 다른 예시나 특징을 골라 설명해.")
+                    used.add(normalized)
             for key, (reason, _) in issues.items():
                 if last_issue.get(key) != (pending_review[key], reason):
                     report("clue", reason, [key])
@@ -891,8 +960,8 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
         if len(confirmed) == len(tasks):
             LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
-            return [{"speaker": i, "round": 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
-                key: confirmed[key] for key in COMPARISON_KEYS
+            return [{"speaker": i, "round": 2 if previous else 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
+                key: confirmed[key] for key in COMPARISON_KEYS if not previous
             }
 
     unconfirmed = [key for key in tasks if key not in confirmed]
@@ -993,14 +1062,15 @@ def cited_table(page, term, other):
     return ""
 
 
-def gemma_topics(uploaded, config):
+def gemma_topics(uploaded, config, client=None):
     deadline = perf_counter() + 110
     for retry in (False, True):
         remaining = deadline - perf_counter()
         if remaining < 1:
             break
         try:
-            topics = model_topics.choose(config, uploaded.pages, uploaded.first_page, llm_json, retry, remaining, cited_table)
+            topics = model_topics.choose(config, uploaded.pages, uploaded.first_page,
+                                        partial(llm_json, client=client), retry, remaining, cited_table)
         except ModelResponseError as exc:
             if exc.reason not in ("response_length", "json_format"):
                 raise HTTPException(502, "Gemma 연결 설정을 확인해 주세요.") from exc
@@ -1033,17 +1103,19 @@ def start(r: StartRequest):
         uploaded.preparing = True
 
     try:
-        if topics is None:
-            topics, names = gemma_topics(uploaded, config)
-        answer_pattern = re.compile("|".join(term_pattern(term).pattern for term in sorted(names, key=len, reverse=True)), re.IGNORECASE)
-        common_index = secrets.randbelow(2)
-        concept, source_a = topics[common_index]
-        liar_concept, source_b = topics[1 - common_index]
-        liar = secrets.randbelow(len(NAMES))
-        lines, comparison = prepare_dialogue(
-            config, concept, liar_concept, source_a, source_b, liar, answer_pattern
-        )
-        game = Round(secrets.token_urlsafe(18), concept, liar_concept, liar, lines, comparison)
+        with model_client(config) as client:
+            if topics is None:
+                topics, names = gemma_topics(uploaded, config, client)
+            answer_pattern = re.compile("|".join(term_pattern(term).pattern for term in sorted(names, key=len, reverse=True)), re.IGNORECASE)
+            common_index = secrets.randbelow(2)
+            concept, source_a = topics[common_index]
+            liar_concept, source_b = topics[1 - common_index]
+            liar = secrets.randbelow(len(NAMES))
+            lines, comparison = prepare_dialogue(
+                config, concept, liar_concept, source_a, source_b, liar, answer_pattern, client=client
+            )
+        game = Round(secrets.token_urlsafe(18), concept, liar_concept, liar, lines, comparison,
+                     sources=(source_a, source_b), answer_pattern=answer_pattern)
         with uploaded.lock:
             uploaded.game = game
     except (OSError, KeyError, TypeError, IndexError) as exc:
@@ -1057,6 +1129,15 @@ def start(r: StartRequest):
         'round_id': game.id, 'names': NAMES,
         'total_turns': len(NAMES), 'progress': game.progress, 'lines': game.lines
     }
+
+
+def extra_clues(g: Round, stop=None):
+    config = tuple(os.getenv(key, '').strip() for key in (
+        'LIAR_LLM_API_URL', 'LIAR_LLM_API_KEY', 'LIAR_LLM_MODEL'))
+    with model_client(config) as client:
+        lines, _ = prepare_dialogue(config, g.concept, g.liar_concept, *g.sources, g.liar,
+                                    g.answer_pattern, previous=g.lines, stop=stop, client=client)
+    return lines
 
 
 def active_round(session: Session, round_id: str) -> Round:
