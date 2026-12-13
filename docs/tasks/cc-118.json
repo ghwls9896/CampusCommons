@@ -1,0 +1,17 @@
+{
+  "id": "cc-118",
+  "title": "[계정] Windows 로그인 입력칸과 비밀번호 표시가 배경에 겹치는 문제 수정",
+  "owner": "HIGHCHOI",
+  "branch": "codex/windows-login-input",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/118",
+  "scope": [
+    "Assets/Account/Scripts/AccountAccessView.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1에서 모의 인증으로 AccountFlowTests.Run 실행",
+    "Mac Game View에서 일반·최대 길이 입력, 마스킹, 화면 크기별 입력 영역, 스크롤과 화면 전환 확인",
+    "Windows에서 배율·해상도별로 그림 위에 입력칸이나 ●가 중복 표시되지 않는지 확인"
+  ]
+}
