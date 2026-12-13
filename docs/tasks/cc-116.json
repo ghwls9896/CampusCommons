@@ -1,0 +1,17 @@
+{
+  "id": "cc-116",
+  "title": "로비 1인칭 우클릭 회전과 기본 커서",
+  "owner": "ghwls9896",
+  "branch": "codex/cc-116-cursor",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/116",
+  "scope": [
+    "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/GrandLibrary/Scripts/CampusCursor.cs",
+    "Assets/GrandLibrary/Scripts/CampusCursor.cs.meta",
+    "docs/tasks/cc-116.json",
+    "docs/tasks/cc-116.md"
+  ],
+  "shared_files": ["Assets/GrandLibrary/Scripts/Player.cs"],
+  "depends_on": [],
+  "validation": ["Unity 6000.4.5f1 컴파일 및 Play Mode 시점 전환과 커서 확인", "팀 검사"]
+}
