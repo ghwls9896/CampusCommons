@@ -43,6 +43,29 @@ public static class EscapePdfVerification
     }
     static FieldInfo Field(string name) => typeof(EscapeGame).GetField(name, BindingFlags.NonPublic|BindingFlags.Instance);
     static void Check(bool ok, string step) { if(!ok) throw new Exception(step); }
+    internal static Task LoginFixtureAsync()
+    {
+        AccountGate.Instance.Configure(new FixtureAccount());
+        return AccountGate.Instance.LoginAsync("quiz@example.test","fixture");
+    }
+
+    // Both Play Mode checks exercise the normal account, session and question-pool guards.
+    internal static EscapeSheets PrepareFixture(EscapeGame game, EscapeGame.Mode mode)
+    {
+        var bundle = new EscapeSheets { difficulty="timeattack", total_pages=1, questions=new EscapeSheet[10] };
+        var session = AccountGate.Instance.Session;
+        Field("difficulty").SetValue(game,mode);
+        Field("owner").SetValue(game,session.UserId);
+        Field("poolLifetime").SetValue(game,session.EscapeSessionLifetime);
+        Field("prepared").SetValue(game,bundle);
+        for(int i=0;i<bundle.questions.Length;i++)
+        {
+            Check(!game.ChooseMode(mode), "Incomplete bundle");
+            bundle.questions[i]=new EscapeSheet { prompt="질문 "+i, options=new[]{"가","나","다","라"}, correct_index=i%4, source_page=1, source_quote="근거" };
+        }
+        return bundle;
+    }
+
     static void Tick()
     {
         if(!EditorApplication.isPlaying || Time.timeSinceLevelLoad<after) return;
@@ -50,8 +73,7 @@ public static class EscapePdfVerification
         {
             if(login==null)
             {
-                AccountGate.Instance.Configure(new FixtureAccount());
-                login=AccountGate.Instance.LoginAsync("quiz@example.test","fixture");
+                login=LoginFixtureAsync();
                 return;
             }
             if(!login.IsCompleted)return;
@@ -68,14 +90,7 @@ public static class EscapePdfVerification
             if(stage==0)
             {
                 Check(!game.ChooseMode(mode), "Premature start");
-                bundle = new EscapeSheets { difficulty="timeattack", total_pages=1, questions=new EscapeSheet[10] };
-                Field("owner").SetValue(game, AccountGate.Instance.Session.UserId);
-                Field("prepared").SetValue(game,bundle);
-                for(int i=0;i<10;i++)
-                {
-                    Check(!game.ChooseMode(mode), "Incomplete bundle");
-                    bundle.questions[i]=new EscapeSheet { prompt="질문 "+i, options=new[]{"가","나","다","라"}, correct_index=i%4, source_page=1, source_quote="근거" };
-                }
+                bundle = PrepareFixture(game,mode);
                 Field("poolLifetime").SetValue(game,new CancellationToken(true));
                 Check(!game.ChooseMode(mode),"Expired session");
                 Field("poolLifetime").SetValue(game,AccountGate.Instance.Session.EscapeSessionLifetime);
