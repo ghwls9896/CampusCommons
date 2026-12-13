@@ -182,12 +182,13 @@ def test_gemma_inputs_are_private():
         if opts['review']:
             return dict.fromkeys(keys, True)
         if keys[0].isdigit():
-            assert len(keys) == 1
-            i = int(keys[0])-1
-            assert ('minority-only' if i==5 else 'majority-only') in prompt
-            assert ('majority-only' if i==5 else 'minority-only') not in prompt
-            seen.append(i)
-            return {keys[0]: lines[i]['text']}
+            assert keys in (list("12345"), ["6"])
+            for key in keys:
+                i = int(key) - 1
+                assert ('minority-only' if i == 5 else 'majority-only') in prompt
+                assert ('majority-only' if i == 5 else 'minority-only') not in prompt
+                seen.append(i)
+            return {key: lines[int(key) - 1]['text'] for key in keys}
         return comparison
     with patch.object(game, 'dialogue_model_call', side_effect=model):
         game.prepare_dialogue(('url','key','gemma-4-E4B-it'), 'Stack', 'Queue',
