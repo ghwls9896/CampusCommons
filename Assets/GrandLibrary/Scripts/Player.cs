@@ -199,7 +199,7 @@ namespace CampusCommons.GrandLibrary
             }
             if(exitConfirm)return;
             if(Input.GetKeyDown(KeyCode.V))ToggleView();
-            bool looking=firstPerson || Input.GetMouseButton(1);
+            bool looking=Input.GetMouseButton(1);
             if (looking)
             {
                 yaw+=Input.GetAxisRaw("Mouse X")*3;

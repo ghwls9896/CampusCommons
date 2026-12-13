@@ -8,6 +8,7 @@
     "Assets/GrandLibrary/Scripts/Player.cs",
     "Assets/GrandLibrary/Scripts/CampusCursor.cs",
     "Assets/GrandLibrary/Scripts/CampusCursor.cs.meta",
+    "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
     "docs/tasks/cc-116.json",
     "docs/tasks/cc-116.md"
   ],

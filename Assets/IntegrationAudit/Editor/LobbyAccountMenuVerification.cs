@@ -217,6 +217,13 @@ public static class LobbyAccountMenuVerification
         var records = StudyRecordService.Instance;
         var session = (StudySession)typeof(LobbyStudyWebcam).GetField("session", Private).GetValue(study);
         Check(records.Begin() && session.Begin(true, true), "The fixture session could not start");
+        // An active study session must leave the mouse free for UI clicks between drags.
+        player.SetFirstPerson(true);
+        typeof(Player).GetMethod("Update", Private).Invoke(player, null);
+        Check(player.IsFirstPerson && seat.occupant == player && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+            "Seated first-person study captured the pointer without a right-button drag");
+        player.SetFirstPerson(false);
+
         double captured = Time.realtimeSinceStartupAsDouble;
         var applyFrame = typeof(LobbyStudyWebcam).GetMethod("ApplyFrame", Private);
         bool Apply(string json, double at) => (bool)applyFrame.Invoke(study, new object[] { json, at, session.Epoch });
