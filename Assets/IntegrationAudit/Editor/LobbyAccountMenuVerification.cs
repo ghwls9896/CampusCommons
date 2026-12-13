@@ -219,9 +219,20 @@ public static class LobbyAccountMenuVerification
         Check(records.Begin() && session.Begin(true, true), "The fixture session could not start");
         // An active study session must leave the mouse free for UI clicks between drags.
         player.SetFirstPerson(true);
-        typeof(Player).GetMethod("Update", Private).Invoke(player, null);
+        var input = typeof(Player).GetMethod("UpdateInput", Private);
+        var yaw = typeof(Player).GetField("yaw", Private);
+        float Heading() => (float)yaw.GetValue(player);
+        void MoveMouse(bool held) => input.Invoke(player, new object[] { held, 2f, 0f });
+        float start = Heading();
+        MoveMouse(false);
+        Check(Heading() == start, "Mouse movement rotated the study view without a drag");
         Check(player.IsFirstPerson && seat.occupant == player && Cursor.visible && Cursor.lockState == CursorLockMode.None,
             "Seated first-person study captured the pointer without a right-button drag");
+        MoveMouse(true);
+        Check(Heading() == start + 6 && !Cursor.visible, "Study drag did not hide the cursor and rotate");
+        MoveMouse(false);
+        Check(Heading() == start + 6 && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+            "Releasing the study drag must free the pointer and stop rotation");
         player.SetFirstPerson(false);
 
         double captured = Time.realtimeSinceStartupAsDouble;
@@ -289,6 +300,13 @@ public static class LobbyAccountMenuVerification
         }
 
         study.EndStudy();
+        player.SetFirstPerson(true);
+        float standing = Heading();
+        MoveMouse(false);
+        Check(Heading() == standing + 6 && !Cursor.visible, "Standing did not restore automatic first-person look");
+        player.SetFirstPerson(false);
+        MoveMouse(false);
+        Check(Heading() == standing + 6 && Cursor.visible, "Third-person view should still require a drag");
         Check(!seat.occupant && !study.IsAvailable && !study.IsRunning && !study.PreviewReady && Status() == null,
             "Standing must hide the seat HUD and clear its study state");
     }

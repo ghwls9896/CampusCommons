@@ -141,6 +141,19 @@ namespace CampusCommons.GrandLibrary
         }
         void Update()
         {
+            UpdateInput(Input.GetMouseButton(1), Input.GetAxisRaw("Mouse X"), Input.GetAxisRaw("Mouse Y"));
+        }
+
+        void UpdateInput(bool rightHeld, float mouseX, float mouseY)
+        {
+            var shop = CampusCommons.TeamShop.StyleShopRuntime.Instance;
+            if (shop && shop.IsOpen)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+                AnimateAvatar(Vector3.zero, false);
+                return;
+            }
             if (AccountGate.LobbyOverlayOwnsInput)
             {
                 AnimateAvatar(Vector3.zero, false);
@@ -199,19 +212,18 @@ namespace CampusCommons.GrandLibrary
             }
             if(exitConfirm)return;
             if(Input.GetKeyDown(KeyCode.V))ToggleView();
-            bool looking=Input.GetMouseButton(1);
+            // Study controls are clickable from seating through camera startup and retries.
+            bool studySeat = currentSpace == Portal.Space.Library && sitting;
+            bool looking = rightHeld || (firstPerson && !studySeat);
             if (looking)
             {
-                yaw+=Input.GetAxisRaw("Mouse X")*3;
+                yaw+=mouseX*3;
                 // A negative orbit pitch lets students look up through the atrium
                 // and see the skybox instead of being limited to a downward view.
-                pitch=Mathf.Clamp(pitch-Input.GetAxisRaw("Mouse Y")*2,-55,60);
+                pitch=Mathf.Clamp(pitch-mouseY*2,-55,60);
             }
-            // The shop keeps a free pointer in LateUpdate. Avoid recentering it on every drag frame.
-            var shop = CampusCommons.TeamShop.StyleShopRuntime.Instance;
-            bool capture = looking && !(shop && shop.IsOpen);
-            Cursor.visible = !capture;
-            Cursor.lockState = capture ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.lockState = looking ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.visible = !looking;
             nearest=null; float distance=1.65f;
             foreach(var seat in seats)
             {

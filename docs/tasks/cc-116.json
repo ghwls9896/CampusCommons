@@ -1,11 +1,12 @@
 {
   "id": "cc-116",
-  "title": "로비 1인칭 우클릭 회전과 기본 커서",
+  "title": "1인칭 기본 회전 유지와 공부·상점별 커서 처리",
   "owner": "ghwls9896",
   "branch": "codex/cc-116-cursor",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/116",
   "scope": [
     "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
     "Assets/GrandLibrary/Scripts/CampusCursor.cs",
     "Assets/GrandLibrary/Scripts/CampusCursor.cs.meta",
     "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
