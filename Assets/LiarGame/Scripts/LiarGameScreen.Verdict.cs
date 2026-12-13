@@ -10,6 +10,26 @@ namespace CampusCommons.LiarGame
         private TMP_Text verdictTitle, verdictShadow;
         private readonly Image[] ornaments = new Image[4];
         private double verdictStarted;
+        private Material verdictEffects;
+        private Image effectOverlay;
+
+        private void BuildVerdictEffects(Transform canvas)
+        {
+            var shader = Resources.Load<Shader>("LiarGame/WitnessLight");
+            if (!shader || !shader.isSupported) return;
+            effectOverlay = NewUI("Reveal lights", canvas).AddComponent<Image>();
+            SetBounds(effectOverlay.rectTransform, Vector2.zero, Vector2.one);
+            effectOverlay.raycastTarget = false;
+            verdictEffects = new Material(shader);
+            effectOverlay.material = verdictEffects;
+        }
+
+        internal void SetVerdictEffects(float time, float age, bool final)
+        {
+            if (!verdictEffects) return;
+            var area = effectOverlay.rectTransform.rect;
+            verdictEffects.SetVector("_Shot", new Vector4(area.width / Mathf.Max(1, area.height), time, age, final ? 1 : 0));
+        }
 
         private void BuildVerdictHeader(Transform canvas)
         {
@@ -40,12 +60,17 @@ namespace CampusCommons.LiarGame
             }
         }
 
-        internal void ShowVerdictBeat(string title, string line, Color color, bool final)
+        internal void ShowVerdictBeat(string line, LiarGameBackend.VoteResponse vote, bool final)
         {
+            verdictHeader.gameObject.SetActive(final);
+            subtitle.text = vote.chosen_name + "   ·   " + line;
+            Color gold = new Color(1, .68f, .20f);
+            Color red = new Color(1, .24f, .19f);
+            if (verdictEffects) verdictEffects.SetColor("_Tint", final ? (vote.correct ? gold : red) : new Color(1, .46f, .17f));
+            if (!final) return;
             verdictStarted = Time.unscaledTimeAsDouble;
-            subtitle.text = line;
-            verdictShadow.text = verdictTitle.text = title;
-            verdictShadow.fontSize = verdictTitle.fontSize = title.Length == 1 ? 124 : final ? 94 : 72;
+            var color = vote.correct ? gold : red;
+            verdictShadow.text = verdictTitle.text = vote.correct ? "검거 성공" : "검거 실패";
             var top = Color.Lerp(Color.white, color, .13f);
             verdictTitle.colorGradient = new VertexGradient(top, top, color, color);
             float edge = verdictTitle.preferredWidth * .5f;

@@ -29,6 +29,7 @@ namespace CampusCommons.LiarGame
         private float reservedAt;
         private LiarGameScreen sessionPrefab;
         private LiarGameScreen session;
+        internal bool IsSeated => session && session.isActiveAndEnabled;
         private Transform sessionParent;
         private CursorLockMode previousCursorLock;
         private bool previousCursorVisible;

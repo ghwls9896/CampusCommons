@@ -71,6 +71,7 @@ namespace CampusCommons.LiarGame
         private Transform[] roomSeats;
         private bool InRoom => roomSeats != null;
         private bool setupLayout = true;
+        private bool votingLayout;
         internal TMP_FontAsset KoreanFont => koreanFont;
         internal float CinematicScale => InRoom ? RoomNpcScale : 1f;
         private Texture2D shadowTexture;
@@ -167,9 +168,10 @@ namespace CampusCommons.LiarGame
             if (InRoom)
             {
                 stageCamera.fieldOfView = setupLayout ? 62 : 54;
-                stageCamera.transform.localPosition = new Vector3(-.2f, 3.05f, -7.55f);
+                var orbit = Quaternion.Euler(0, orbitYaw, 0);
+                stageCamera.transform.localPosition = orbit * new Vector3(-.2f, 3.05f + orbitLift, -7.55f);
                 float offset = setupLayout ? Mathf.Clamp(aspect * 1.43f, 1.25f, 3.05f) : 0;
-                stageCamera.transform.LookAt(stageRoot.TransformPoint(new Vector3(-offset, 1.12f, 1.18f)));
+                stageCamera.transform.LookAt(stageRoot.TransformPoint(orbit * new Vector3(-offset, votingLayout ? -.40f : 1.12f, 1.18f)));
             }
             else
             {
@@ -305,7 +307,9 @@ namespace CampusCommons.LiarGame
         {
             NpcPlacement placement = resolvedPlacements[index];
             Transform npc = roots[index];
-            npc.localScale = Vector3.one * Mathf.Max(.1f, placement.scale) * CinematicScale;
+            // Keep the smaller animals seated while raising their faces above the table rim.
+            float scale = InRoom ? Mathf.Clamp(1.02f / headAnchors[index].y, RoomNpcScale, .92f) : 1;
+            npc.localScale = Vector3.one * Mathf.Max(.1f, placement.scale) * scale;
             if (InRoom)
             {
                 Transform seat = roomSeats[index];
@@ -457,22 +461,23 @@ namespace CampusCommons.LiarGame
             if (shadowTexture) Destroy(shadowTexture);
         }
 
-        public void SetSetupLayout(bool setup)
+        public void SetSetupLayout(bool setup, bool voting = false)
         {
             if (!stageCamera) return;
-            if (setupLayout != setup) previousCameraAspect = 0;
+            if (setupLayout != setup || votingLayout != voting) previousCameraAspect = 0;
+            votingLayout = voting;
             setupLayout = setup;
             FrameCamera();
         }
 
-        internal Vector2 GetSpeechAnchor(int speaker)
+        internal bool TryGetViewportHead(int index, out Vector2 anchor)
         {
-            if (!stageCamera || speaker < 0 || speaker >= roots.Length || !roots[speaker])
-                return new Vector2(.5f, .65f);
-
-            Vector3 position = roots[speaker].TransformPoint(headAnchors[speaker]);
-            Vector3 viewport = stageCamera.WorldToViewportPoint(position);
-            return viewport.z > 0 ? new Vector2(viewport.x, viewport.y) : new Vector2(.5f, .65f);
+            anchor = default;
+            if (!stageCamera || index < 0 || index >= roots.Length || !roots[index]) return false;
+            Vector3 world = roots[index].TransformPoint(headAnchors[index]);
+            Vector3 p = stageCamera.WorldToViewportPoint(world);
+            anchor = p;
+            return p.z > stageCamera.nearClipPlane && p.x > 0 && p.x < 1 && p.y > 0 && p.y < 1;
         }
 
         public void MarkNpc(int index, bool revealed = false)
@@ -510,7 +515,7 @@ namespace CampusCommons.LiarGame
         {
             if (!initialized) return;
             for (int index = 0; index < roots.Length; index++)
-                if (index != portraitIndex) ApplyPlacement(index);
+                ApplyPlacement(index);
             FrameCamera();
             if (selectedNpc >= 0) PositionSelectionMarker();
         }

@@ -83,6 +83,7 @@ namespace CampusCommons.LiarGame
 
         private void OnDestroy()
         {
+            if (verdictEffects) Destroy(verdictEffects);
             if (roundedCorners) Destroy(roundedCorners);
             if (cornerTexture) Destroy(cornerTexture);
         }
@@ -267,6 +268,8 @@ namespace CampusCommons.LiarGame
             field.targetGraphic = image;
             field.textViewport = vpRect;
             field.textComponent = text;
+            // TMP otherwise inserts literal underline tags around uncommitted IME characters.
+            field.richText = false;
             field.placeholder = placeholder;
             field.lineType = TMP_InputField.LineType.SingleLine;
             field.text = initial;
@@ -305,7 +308,9 @@ namespace CampusCommons.LiarGame
             clickSurface.canvasRenderer.cullTransparentMesh = false;
             var clickTarget = target.AddComponent<LiarStageClickTarget>();
             clickTarget.Clicked = OnStageClick;
+            clickTarget.Orbit = stage.Orbit;
             clickTarget.CanConfirmResult = CanConfirmResult;
+            BuildNpcLabels(canvasGo.transform);
             BuildSpeechBubble(canvasGo.transform);
 
             setupPanel = Rect(NewUI("Game setup", canvasGo.transform));
@@ -348,12 +353,15 @@ namespace CampusCommons.LiarGame
 
             loading = NewUI("Loading dialogue", canvasGo.transform);
             SetBounds(Rect(loading), Vector2.zero, Vector2.one);
-            loading.AddComponent<Image>().color = Scrim;
+            var scrim = loading.AddComponent<Image>();
+            scrim.color = Scrim;
+            scrim.raycastTarget = false;
             var loadingCard = CardPanel(loading.transform);
             SetBounds(Rect(loadingCard), new Vector2(.31f, .5f), new Vector2(.69f, .5f));
             loadingTitle = Label(loadingCard.transform, "", 33, Gold, FontStyles.Bold);
             loadingTitle.alignment = TextAlignmentOptions.Center;
 
+            BuildVerdictEffects(canvasGo.transform);
             subtitleObject = NewUI("Cinematic subtitle", canvasGo.transform);
             var subtitleRect = Rect(subtitleObject);
             SetBounds(subtitleRect, new Vector2(.5f, 0), new Vector2(.5f, 0));
@@ -484,10 +492,11 @@ namespace CampusCommons.LiarGame
             secondsShown = -1;
             if (discussing) RefreshTimer();
             subtitleObject.SetActive(page is Page.Reveal or Page.AwaitResult);
-            verdictHeader.gameObject.SetActive(subtitleObject.activeSelf);
+            if (effectOverlay) effectOverlay.gameObject.SetActive(subtitleObject.activeSelf);
+            if (!subtitleObject.activeSelf) verdictHeader.gameObject.SetActive(false);
             resultPrompt.transform.parent.gameObject.SetActive(CanConfirmResult());
             if (page != Page.Result) ApplyResultOpacity(1);
-            stage.SetSetupLayout(setup);
+            stage.SetSetupLayout(setup, page == Page.Vote);
             if (page != Page.Talk) HideSpeechBubble();
             stage.MarkNpc(page == Page.Result ? result.liar : page == Page.Vote ? chosenCandidate : -1,
                 page == Page.Result);
@@ -515,7 +524,7 @@ namespace CampusCommons.LiarGame
                 else if (page == Page.History)
                 {
                     SetBounds(detailPanel, new Vector2(.20f, 0), new Vector2(.80f, 1));
-                    detailPanel.offsetMin = new Vector2(0, 164);
+                    detailPanel.offsetMin = new Vector2(0, AboveChat);
                     detailPanel.offsetMax = new Vector2(0, -82);
                 }
                 else
@@ -557,7 +566,6 @@ namespace CampusCommons.LiarGame
                 }
                 ActionButton(content, "게임 시작", StartFromPdf).interactable = !busy && !openingRoom && hostCode.Length > 0;
             }
-            Label(content, "텍스트 PDF · 최대 10 MB. 제시어와 발언을 만들 때 선택한 범위의 본문 발췌가 Modal로 전송됩니다.", 18, Muted, preferredHeight: 56);
             Input(content, invite, "친구의 방 코드", value => invite = value);
             ActionButton(content, "친구 방에 참가", () => {
                 if (invite.Trim().Length != 10) { Fail("10자리 방 코드를 입력해 주세요."); return; }
@@ -837,7 +845,7 @@ namespace CampusCommons.LiarGame
         private void ShowProgress(int position)
         {
             var line = lines[position - 1];
-            ShowSpeechBubble(line.speaker, names[line.speaker], line.text);
+            ShowSpeechBubble(line.speaker, line.text);
             dialogueStatus.color = TextColor;
             dialogueStatus.text = string.IsNullOrEmpty(error)
                 ? backend.Guest ? $"{backend.Turn}턴 · {position}/6 · 방장 진행 중" : $"{backend.Turn}턴 · {position}/6 · 클릭하여 {(position == lines.Length ? "대화 끝내기" : "다음 발언")}"
@@ -948,7 +956,7 @@ namespace CampusCommons.LiarGame
         {
             PollRoom();
             RefreshTimer();
-            if (page is Page.Reveal or Page.AwaitResult) TickVerdict();
+            if (verdictHeader.gameObject.activeSelf) TickVerdict();
             if (page == Page.AwaitResult)
             {
                 var prompt = resultPrompt.transform.parent.gameObject;
@@ -1031,9 +1039,22 @@ namespace CampusCommons.LiarGame
         }
     }
 
-    internal sealed class LiarStageClickTarget : MonoBehaviour, IPointerDownHandler, IPointerClickHandler
+    internal sealed class LiarStageClickTarget : MonoBehaviour, IPointerDownHandler, IPointerClickHandler, IBeginDragHandler, IDragHandler
     {
         internal Action<Vector2, bool> Clicked;
+        internal Action<Vector2> Orbit;
+
+        public void OnBeginDrag(PointerEventData eventData)
+        {
+            eventData.eligibleForClick = false;
+            resultPointerId = null;
+        }
+
+        public void OnDrag(PointerEventData eventData)
+        {
+            if (eventData.button is PointerEventData.InputButton.Left or PointerEventData.InputButton.Right)
+                Orbit?.Invoke(eventData.delta);
+        }
         internal Func<bool> CanConfirmResult;
         private int? resultPointerId;
 

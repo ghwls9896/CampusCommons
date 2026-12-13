@@ -8,6 +8,8 @@ using TMPro;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
 namespace CampusCommons.LiarGame.Editor
@@ -77,16 +79,53 @@ namespace CampusCommons.LiarGame.Editor
             typeof(LiarGameScreen).GetField("nextPoll", Private).SetValue(screen, float.MaxValue);
         }
 
-        private static void CheckSolo(int index)
+        private static T Field<T>(string key) => (T)typeof(LiarGameScreen).GetField(key, Private).GetValue(screen);
+
+        private static void CheckRoom()
         {
-            var actors = stage.GetComponentsInChildren<LiarNpcIdentity>(true);
-            Check(actors.Length == 6, "Missing NPCs");
-            foreach (var actor in actors)
+            Check(camera.cullingMask == mask && originalLayers.All(pair => pair.Key && pair.Key.gameObject.layer == pair.Value),
+                "The shot hid the room or moved an NPC to an isolated layer");
+        }
+
+        private sealed class KoreanInput : BaseInput
+        {
+            public override string compositionString => "ㅁ";
+        }
+
+        private static void CheckKoreanInput(TMP_InputField field)
+        {
+            var module = EventSystem.current.currentInputModule;
+            var previous = module.inputOverride;
+            var korean = module.gameObject.AddComponent<KoreanInput>();
+            try
             {
-                bool visible = actor.GetComponentsInChildren<Renderer>().Any(r =>
-                    r.enabled && !r.forceRenderingOff && (camera.cullingMask & (1 << r.gameObject.layer)) != 0);
-                Check(visible == (actor.Index == index), $"Expected only NPC {index}, checked {actor.Index}");
+                module.inputOverride = korean;
+                field.ForceLabelUpdate();
+                string rendered = field.textComponent.text;
+                Check(rendered.Contains("ㅁ") && !rendered.Contains("<u>") && !rendered.Contains("</u>"),
+                    "Korean composition showed markup");
             }
+            finally
+            {
+                module.inputOverride = previous;
+                Object.Destroy(korean);
+                field.ForceLabelUpdate();
+            }
+        }
+
+        private static void CheckDrag()
+        {
+            var surface = screen.GetComponentsInChildren<Image>().First(i => i.name == "Discussion click surface");
+            var pointer = new PointerEventData(EventSystem.current) {
+                button = PointerEventData.InputButton.Left, delta = new Vector2(120, 28), eligibleForClick = true
+            };
+            Quaternion before = camera.transform.rotation;
+            ExecuteEvents.Execute(surface.gameObject, pointer, ExecuteEvents.beginDragHandler);
+            ExecuteEvents.Execute(surface.gameObject, pointer, ExecuteEvents.dragHandler);
+            Check(!pointer.eligibleForClick && Quaternion.Angle(before, camera.transform.rotation) > 1, "Drag did not orbit");
+            pointer.delta = -pointer.delta;
+            ExecuteEvents.Execute(surface.gameObject, pointer, ExecuteEvents.dragHandler);
+            ExecuteEvents.Execute(surface.gameObject, pointer, ExecuteEvents.endDragHandler);
         }
 
         private static void CheckWide()
@@ -94,8 +133,7 @@ namespace CampusCommons.LiarGame.Editor
             Check(camera.cullingMask == mask && Vector3.Distance(camera.transform.position, wide.position) < .01f
                 && Quaternion.Angle(camera.transform.rotation, wide.rotation) < .1f && Mathf.Abs(camera.fieldOfView - fov) < .1f,
                 "Table camera was not restored");
-            Check(originalLayers.All(pair => pair.Key && pair.Key.gameObject.layer == pair.Value),
-                "An NPC was left on the portrait layer");
+            CheckRoom();
         }
 
         private static IEnumerator Play()
@@ -121,6 +159,12 @@ namespace CampusCommons.LiarGame.Editor
                 .SelectMany(npc => npc.GetComponentsInChildren<Renderer>(true))
                 .ToDictionary(renderer => renderer, renderer => renderer.gameObject.layer);
 
+            Check(!screen.GetComponentsInChildren<TMP_Text>().Any(t => t.text.Contains("Modal")), "Old startup message");
+            var entry = Field<TMP_InputField>("chatEntry");
+            Check(!entry.richText && !entry.textComponent.richText, "IME underline tags would be printed as text");
+            CheckDrag();
+            CheckWide();
+
             foreach (bool guest in new[] { false, true })
             {
                 typeof(LiarGameBackend).GetProperty("Guest").SetValue(screen.GetComponent<LiarGameBackend>(), guest);
@@ -131,20 +175,35 @@ namespace CampusCommons.LiarGame.Editor
                         speaker = i, round = turn, text = "처음 들어온 항목부터 차례로 꺼낼 수 있어."
                     }).ToArray()
                 });
+                Send("UpdateChat", "지민 · 첫 줄\n하린 · 둘째 줄\n서준 · 셋째 줄\n민재 · 넷째 줄", turn);
+                yield return null;
+                CheckKoreanInput(entry);
+                var chat = Field<ScrollRect>("chatScroll");
+                Check(chat.content.rect.height <= chat.viewport.rect.height + 1 && Field<TMP_Text>("chatLog").textInfo.lineCount == 4,
+                    $"Four lines clipped. Content {chat.content.rect.height}, viewport {chat.viewport.rect.height}");
                 for (int i = 0; i < 6; i++)
                 {
                     if (i > 0) Send("ApplyState", new LiarGameBackend.NextResponse { turn = turn, progress = i + 1 });
                     var start = camera.transform.position;
-                    double until = Time.unscaledTimeAsDouble + .65;
+                    double until = Time.unscaledTimeAsDouble + .88;
                     while (Time.unscaledTimeAsDouble < until) yield return null;
-                    CheckSolo(i);
+                    CheckRoom();
+                    Check(camera.fieldOfView < fov, "Speaker not zoomed");
+                    Check(screen.GetComponentsInChildren<TMP_Text>().Any(t => t.text == Names[i]), "Missing speaker name");
                     Check(Vector3.Distance(start, camera.transform.position) > .05f, "No camera movement");
-                    var anchor = (Vector2)typeof(LiarGame3DStage).GetMethod("GetSpeechAnchor", Private).Invoke(stage, new object[] { i });
+                    var args = new object[] { i, Vector2.zero };
+                    Check((bool)typeof(LiarGame3DStage).GetMethod("TryGetViewportHead", Private).Invoke(stage, args),
+                        "Speaker not visible");
+                    var anchor = (Vector2)args[1];
                     Check(Mathf.Abs(anchor.x - .5f) < .16f && anchor.y > .5f && anchor.y < .8f, "Speaker cropped");
                     Check(screen.GetComponentsInChildren<TMP_InputField>().Any(x => x.interactable), "Chat hidden");
                 }
                 Send("ApplyState", new LiarGameBackend.NextResponse { progress = 7, turn = turn, remaining_ms = 60000 });
                 yield return null;
+                CheckWide();
+                var names = screen.GetComponentsInChildren<TMP_Text>();
+                Check(Names.All(name => names.Any(label => label.text == name)), "Missing NPC names at the table");
+                CheckDrag();
                 CheckWide();
                 int liar = guest ? 4 : 1;
                 Send("ShowTeamResult", new LiarGameBackend.VoteResponse {
@@ -152,29 +211,29 @@ namespace CampusCommons.LiarGame.Editor
                     concept = "큐", liar_concept = "스택", difference = "꺼내는 순서가 달라."
                 });
                 yield return null;
-                CheckSolo(1);
+                CheckRoom();
                 Send("OnStageClick", Vector2.zero, true);
-                var title = (TMP_Text)typeof(LiarGameScreen).GetField("verdictTitle", Private).GetValue(screen);
+                var movie = screen.GetComponent<LiarGameResultCinematic>();
+                var shot = movie.GetType().GetField("beat", Private);
                 var beats = new List<string>();
-                double end = Time.unscaledTimeAsDouble + 8;
+                double end = Time.unscaledTimeAsDouble + 12;
                 while (!screen.GetComponentsInChildren<TMP_Text>().Any(t => t.text == "클릭해서 결과 확인"))
                 {
                     Check(Time.unscaledTimeAsDouble < end, "No result prompt");
-                    if (beats.LastOrDefault() != title.text) beats.Add(title.text);
-                    if (title.text == "결백") CheckSolo(1);
+                    string current = shot.GetValue(movie).ToString();
+                    if (beats.LastOrDefault() != current) beats.Add(current);
+                    CheckRoom();
                     yield return null;
                 }
-                CheckSolo(liar);
+                CheckRoom();
                 string verdict = guest ? "검거 실패" : "검거 성공";
-                var expected = new List<string> { "최종 지목", "3", "2", "1" };
-                if (guest) expected.Add("결백");
-                expected.Add(verdict);
+                var expected = new[] { "LowAngle", "Left", "Right", "Rear", "Front" };
                 Check(beats.SequenceEqual(expected), "Unexpected beats " + string.Join(", ", beats));
-                var labels = screen.GetComponentsInChildren<TMP_Text>();
-                Check(labels.Any(t => t.text.Contains(verdict)) && labels.Any(t => t.text.Contains(Names[liar])), "Wrong verdict or identity");
+                Check(Field<TMP_Text>("verdictTitle").text == verdict &&
+                    Field<TMP_Text>("subtitle").text.Contains(guest ? "아니야" : "맞아"), "Wrong verdict");
                 // A pointer pressed during the animation must not skip the verdict on release.
                 Send("OnStageClick", Vector2.zero, false);
-                CheckSolo(liar);
+                CheckRoom();
                 Send("OnStageClick", Vector2.zero, true);
                 yield return null;
                 CheckWide();
@@ -184,7 +243,7 @@ namespace CampusCommons.LiarGame.Editor
                 round_id = "leave", names = Names, turn = 1, progress = 1,
                 lines = new[] { new LiarGameBackend.NpcMessage { speaker = 0, round = 1, text = "테스트" } }
             });
-            CheckSolo(0);
+            CheckRoom();
             parent.SetActive(false);
             CheckWide();
         }

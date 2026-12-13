@@ -8,6 +8,9 @@ namespace CampusCommons.LiarGame
 {
     public sealed partial class LiarGameScreen
     {
+        private const float ChatHeight = 206;
+        private const float ChatBottom = 16;
+        private const float AboveChat = ChatBottom + ChatHeight + 10;
         private GameObject chatPanel;
         private TMP_InputField chatEntry;
         private TMP_Text chatLog;
@@ -22,7 +25,7 @@ namespace CampusCommons.LiarGame
             SetBounds(panel, new Vector2(.17f, 0), new Vector2(.83f, 0));
             panel.pivot = new Vector2(.5f, 0);
             panel.sizeDelta = new Vector2(0, height);
-            panel.anchoredPosition = new Vector2(0, 162);
+            panel.anchoredPosition = new Vector2(0, AboveChat);
         }
 
         private void BuildChat(Transform canvas)
@@ -32,8 +35,8 @@ namespace CampusCommons.LiarGame
             var panel = Rect(chatPanel);
             SetBounds(panel, new Vector2(.17f, 0), new Vector2(.83f, 0));
             panel.pivot = new Vector2(.5f, 0);
-            panel.sizeDelta = new Vector2(0, 136);
-            panel.anchoredPosition = new Vector2(0, 16);
+            panel.sizeDelta = new Vector2(0, ChatHeight);
+            panel.anchoredPosition = new Vector2(0, ChatBottom);
 
             chatScroll = CreateScroll(panel, 8, 62);
             chatLog = Label(chatScroll.content, "", 19, Title);

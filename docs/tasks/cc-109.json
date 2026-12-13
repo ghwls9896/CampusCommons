@@ -4,8 +4,8 @@
   "owner": "HIGHCHOI",
   "branch": "feat/cc-109-liar-team",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/109",
-  "scope": ["Assets/LiarGame/", "backend/liar_game/"],
+  "scope": ["Assets/LiarGame/", "backend/liar_game/", "Assets/Account/Scripts/AccountView.ProgressHud.cs"],
   "shared_files": [],
   "depends_on": ["cc-102"],
-  "validation": ["서버 API 권한, 준비 상태, 팀 결과, 타이머 및 추가 발언 검사", "여섯 발언자 단독 촬영, 검거 성공·실패와 토론·결과·퇴석 시 카메라 및 렌더링 레이어 복원", "Unity 6000.4.5f1 Play Mode와 macOS 빌드"]
+  "validation": ["서버 API 권한, 준비 상태, 팀 결과, 타이머 및 추가 발언 검사", "착석 시 HUD 숨김·둘러보기, 한글 조합과 네 줄 채팅, NPC 이름표·방 안 확대·검거 다섯 구도와 카메라 복원", "Unity 6000.4.5f1 Play Mode와 macOS 빌드"]
 }

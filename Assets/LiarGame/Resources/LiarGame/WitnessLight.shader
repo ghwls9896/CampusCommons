@@ -1,26 +1,25 @@
 Shader "Hidden/CampusCommons/WitnessLight"
 {
+    Properties { [PerRendererData] _MainTex ("Texture", 2D) = "white" {} }
     SubShader
     {
-        Tags { "Queue"="Background" "RenderType"="Opaque" }
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
         Pass
         {
             ZWrite Off Cull Off ZTest Always
+            Blend One OneMinusSrcAlpha
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
 
+            float4 _Tint, _Shot; // aspect, time, time since cut, verdict flag
             struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
-            float4 _Tint, _Shot; // aspect, unscaled time, impact, verdict light
-            float4 _Floor; // projected feet, subject size, focus frame
-            float _Pan;
-
             Varyings vert(appdata_base v)
             {
                 Varyings o;
                 o.position = UnityObjectToClipPos(v.vertex);
-                o.uv = v.texcoord.xy;
+                o.uv = v.texcoord;
                 return o;
             }
 
@@ -31,61 +30,43 @@ Shader "Hidden/CampusCommons/WitnessLight"
                 return frac((q.x + q.y) * q.z);
             }
 
-            float dust(float2 p, float t)
+            float sparks(float2 p, float t)
             {
-                float2 grid = p * 11 - float2(.11, .28) * t;
-                float2 cell = floor(grid);
+                float2 q = p * 9 - float2(.47, 1.4) * t;
+                float2 cell = floor(q);
                 float n = hash(cell);
-                float2 d = frac(grid) - .5 + .7 * (float2(n, hash(cell + 12)) - .5);
-                float spark = saturate(1 - length(d) * 19);
-                return spark * spark * (.5 + .5 * sin(t * 1.8 + 34 * n));
+                float2 d = frac(q) - .5 + .65 * (float2(n, hash(cell + 7)) - .5);
+                float2 axis = float2(sin(n * 11 + t), cos(n * 11 + t));
+                float2 uv = float2(dot(d, axis), dot(d, float2(axis.y, -axis.x)));
+                float sparkle = saturate(1 - length(uv * float2(12, 56)));
+                sparkle += saturate(1 - length(uv * float2(56, 12)));
+                return sparkle * (.55 + .45 * sin(t * 4 + n * 27));
             }
 
             fixed4 frag(Varyings input) : SV_Target
             {
-                float2 uv = input.uv;
-                float2 p = (uv - .5) * float2(_Shot.x, 1);
-                float t = _Shot.y;
-                float flash = _Shot.z;
-                float burst = _Shot.w;
-                p.x += _Pan * .48;
+                float2 center = input.uv - .5;
+                float2 p = center * float2(_Shot.x, 1);
+                float t = _Shot.y, age = _Shot.z, final = _Shot.w;
                 float r = length(p);
-                float3 accent = _Tint.rgb;
-                float3 gold = float3(1, .81, .48);
-                float3 base = float3(.022, .027, .051);
-                // Soft banks of light behind the subject and a moving overhead beam.
-                float width = .14 + (1 - uv.y) * .48;
-                float x = abs(p.x / width);
-                float cone = 1 - smoothstep(.36, 1.06, x);
-                float beam = sin(19 * x + .5 * t) * .026 + sin(46 * x - .22 * t) * .009;
-                float3 c = base + accent * (.11 + .18 * cone + .33 * saturate(1 - r * 1.8));
-                c += (.12 + beam) * cone * (.36 + uv.y) * (gold + accent);
-                c += gold * .25 * exp(-6 * length(float2(p.x, uv.y - 1)));
-                // Brass rings and radial ticks sit behind the live model.
-                float angle = atan2(p.y, p.x + .000001);
-                float tick = abs(frac(angle * 19.09859 + t * .25) - .5);
-                float ring = saturate(1 - abs(r - .327) * 690) + .48 * saturate(1 - abs(r - .354) * 710);
-                ring += step(.42, tick) * step(abs(r - .341), .005);
-                c += ring * (.15 + .22 * burst) * (gold + accent * .3);
-                float ray = max(0, sin(29 * angle + t * .6) * .55 + sin(54 * angle - t) * .45);
-                c += (burst * .34 + flash * .55) * ray * ray * smoothstep(.14, .49, r) * (gold + accent);
-                // The viewfinder closes on the final heartbeat and locks on a successful arrest.
-                float frame = _Floor.w;
-                float2 corner = abs(p) - float2(.47 - .12 * frame, .29 - .035 * frame);
-                float stroke = 1 - smoothstep(.002, .005, abs(max(corner.x, corner.y)));
-                float edge = smoothstep(-.075, -.065, min(corner.x, corner.y));
-                c += stroke * edge * saturate(frame * 2) * (gold * .8 + accent * .4);
-
-                // Keep the contact shadow beneath the model during the dolly and pan.
-                float2 floorP = (uv - _Floor.xy) * float2(_Shot.x, 5) * (.5 / _Floor.z);
-                float pool = length(floorP);
-                c += accent * .29 * (1 - smoothstep(.28, .64, pool));
-                c *= 1 - .77 * exp(-17 * dot(floorP, floorP));
-                c *= smoothstep(0, .19, uv.y) * .75 + .25;
-                c *= 1 - .77 * smoothstep(.32, .93, r);
-                c += (.57 + burst) * (gold + accent * .5) * (dust(p, t) + .6 * dust(p * 1.6, t * 1.4));
-                c += flash * .32 * (gold + accent);
-                return fixed4(c, 1);
+                float a = atan2(p.y, p.x + .00001);
+                float edge = smoothstep(.26, .69, length(center));
+                float thump = exp(-age * 8);
+                float flash = thump * (.12 + .24 * final);
+                float outside = smoothstep(.18, .47, r);
+                float3 light = _Tint.rgb;
+                float streak = saturate(sin(a * 47 + .65 * t) * .55 + sin(a * 93 - .52 * t) * .45);
+                float3 c = light * streak * streak * outside * (.07 + .46 * final + thump * .42);
+                // A quick expanding shock wave, then a halo of rotating brass ticks.
+                float wave = saturate(1 - abs(r - (.22 + .9 * age)) * 70);
+                float tick = smoothstep(.39, .47, abs(frac(a * 19.09859 + t * .36) - .5));
+                float rim = saturate(1 - abs(r - .371) * 600) + tick * step(abs(r - .39), .009);
+                c += light * (wave * thump * 1.6 + rim * final * .45);
+                c += (.33 + 1.45 * final) * (light + .26) * outside * (sparks(p, t) + .52 * sparks(p * 1.6, t * 1.4));
+                c += flash * light + edge * light * (.055 + .11 * final);
+                float shade = edge * (.65 + .15 * sin(5 * t)) + .13 * final * outside;
+                shade += .54 * final * smoothstep(.77, .91, input.uv.y);
+                return fixed4(c, saturate(shade));
             }
             ENDCG
         }
