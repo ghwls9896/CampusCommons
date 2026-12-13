@@ -13,17 +13,16 @@ class StudyTests {
   foreach(int activity in new[]{1,3,4}) {
    s=new StudyTracker();for(int i=0;i<5;i++)s.Observe(i,P(0));s.Observe(5,P(activity));
    string expected=activity==1?"phone":activity==3?"away":"drowsy";
-   if(activity==4) {
-    Check(s.Label!=expected,"one frame cannot confirm sleep");
-    s.Observe(6,P(4));
+   if(activity==4 || activity==1) {
+    Check(s.Label!=expected,"one frame cannot confirm sleep or phone use");
+    s.Observe(6,P(activity));
    }
    Check(s.Label==expected,"confirmed camera activity appears promptly");
-   if(activity==4 || activity==3) {
-    s.Observe(7,P(0));Check(s.Label!=expected,"return to the desk clears sleep or absence immediately");
-   }
+   s.Observe(7,P(0));Check(s.Label!=expected,"return to the desk clears the activity immediately");
    s=new StudyTracker();var moderate=new[]{.15,.1,.15,.1,.1};moderate[activity]+=.4;
    s.Observe(0,moderate);Check(s.Label!=expected,"ambiguous first observation waits");
-   s.Observe(1,moderate);Check(s.Label==expected,"two matching observations confirm activity");
+   s.Observe(1,moderate);s.Observe(2,moderate);
+   Check(activity==1?s.Label!=expected:s.Label==expected,"ambiguous phone scores must stay unconfirmed");
   }
   s=new StudyTracker();for(int i=0;i<=10;i++)s.Observe(i,P(0));for(int i=11;i<=23;i++)s.Observe(i,P(4));
   Check(s.StudySeconds<15 && s.Label=="drowsy","sleep does not prolong study time");
@@ -49,12 +48,27 @@ class StudyTests {
   Check(s.Label=="other" && Math.Abs(s.StudySeconds-before-3.5)<.001,"switch directly to a nonstudy result without credit");
   s=new StudyTracker();
   double t=0;
-  foreach(int action in new[]{0,1,2,3,0}){
+  foreach(int action in new[]{0,2,3,0}){
    s.Observe(t,P(action));t+=.25;
    Check(s.Label==new[]{"studying","phone","other","away","drowsy"}[action],"strong new activity should display on its first frame");
   }
   s.Observe(t,P(4));Check(s.Label!="drowsy","single resting frame is insufficient");t+=.25;
   s.Observe(t,P(4));Check(s.Label=="drowsy" && s.StudySeconds==0,"two fresh frames confirm sleep without study credit");
+  s.WindowChanged();s.Observe(10,P(1));s.WindowChanged();s.Observe(10.3,P(1));
+  Check(s.Label!="phone" && s.WaitingForWindowDecision,"do not pair phone observations across windows");
+  s.Observe(10.6,P(1));Check(s.Label=="phone","two fresh handset frames should still work");
+  s.Observe(10.9,P(2),true);Check(s.Label=="other","switch away from phone immediately");
+  foreach(int action in new[]{1,3}){
+   s=new StudyTracker();
+   for(int i=0;i<=20;i++)s.Observe(i*.25,P(0),true);
+   before=s.StudySeconds;
+   s.Observe(5.25,P(action),cameraConfirmed:true);
+   Check(s.Label==(action==1?"phone":"away"),"confirmed camera activity appears on its first result");
+   s.Observe(5.50,P(action),cameraConfirmed:true);
+   Check(s.StudySeconds==before,"do not accrue through a confirmed phone or empty seat");
+   s.Observe(5.75,P(2),true);
+   Check(s.Label=="other","return from confirmed activity clears immediately");
+  }
   var day=new DateTimeOffset(2026,11,12,0,0,0,TimeSpan.FromHours(9)).ToUnixTimeMilliseconds();
   Check(StudyTime.Overlap(day-1000,day+3000,day,day+86400000)==3000,"midnight split");
   Console.WriteLine("STUDY_CORE_PASS "+n);

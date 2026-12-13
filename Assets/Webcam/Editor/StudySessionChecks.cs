@@ -27,9 +27,20 @@ public static class StudySessionChecks
         submitted=s.FrameNumber;
         Check(!s.HasFreshFrame(submitted,18.2),"Never reuse a submitted camera image");
         s.FrameSeen(19);Check(!s.HasFreshFrame(submitted,24),"Stale buffered frames do not count");
+        s.Apply(s.Epoch, "phone");
         s.DiscardFrame();Check(!s.HasFreshFrame(submitted,24),"Focus changes invalidate the old image");
+        Check(s.Running && !s.HasDecision && s.Label != StudySession.LabelFor("phone"),
+            "Focus changes must clear the stale phone HUD and avatar without stopping capture");
         s.FrameSeen(25);Check(s.HasFreshFrame(submitted,25),"Capture can recover after a gap");
+        s.Apply(s.Epoch,"away");s.DiscardFrame();
+        Check(!s.HasDecision,"A stale away result should clear on a gap or window change");
+        s.Apply(s.Epoch, "other");s.WindowChanged();
+        Check(!s.HasDecision && s.Label == "새 화면 분석 중", "A paper must not inherit the lobby's other label");
+        Check(s.HasPresented, "A tab change is not a new seat or a second cold start");
+        Check(s.Apply(s.Epoch, "studying") && s.Label == "공부중", "A fresh paper result replaces the pending label");
         s.Stop();Check(!s.HasFreshFrame(submitted,26),"Stopped session releases its sample");
+        Check(!s.HasPresented && s.Begin(true,true) && !s.HasPresented, "A new seat resets first display timing");
+        Check(s.Apply(s.Epoch,"studying") && s.HasPresented,"First result is logged once per seat");
         Console.WriteLine("STUDY_SESSION_PASS");
     }
 }

@@ -44,6 +44,91 @@ class ModelReply(BaseHTTPRequestHandler):
 
 
 class LiveTests(unittest.TestCase):
+    def test_early_frame_and_document_override_while_main_model_is_still_loading(self):
+        from unittest.mock import Mock, patch
+        desktop = Mock()
+        desktop.permitted.return_value = True
+        lobby = Window('1', 98, 'unity', 'Unity', 'Library')
+        pdf = Window('2', 103, 'com.apple.Preview', '미리보기', '과제자료.pdf (8/12)')
+        desktop.active.return_value = lobby
+        initial = live.StartingModel()
+        with patch.dict('os.environ', QEV_PARENT_PID='98'), running(live.Handler) as (server, url):
+            live.configure(server, initial, 'local', unity=True, desktop=desktop,
+                auto_screen=True, camera_probe=lambda data: (dict(person=True, eyesOpen=True), None))
+            def frame():
+                req = Request(url+'/api/study-frame', data=b'\xff\xd8\xfftest', headers={
+                    'Content-Type': 'image/jpeg', 'Origin': url, 'X-Session-Token': server.token,
+                    'X-Unity-Focused': '1'})
+                with urlopen(req, timeout=2) as response:
+                    return json.load(response)
+            with server.screen:
+                first = frame()
+                self.assertEqual(first['state'], 'other')
+                self.assertTrue(first['provisional'])
+                desktop.active.return_value = pdf
+                result = frame()
+                self.assertEqual(result['state'], 'studying')
+                self.assertTrue(result['screen_engaged'])
+                self.assertNotIn('과제자료', json.dumps(result, ensure_ascii=False))
+                backend = Mock()
+                server.backend = backend
+                for pose, state in [('other', 'studying'), ('phone', 'phone'), ('away', 'away'), ('drowsy', 'drowsy')]:
+                    scores = dict(paper=.01, screen=.06, phone=0, other=0, away=0, drowsy=0)
+                    scores[pose]=.93
+                    backend.classify_pose.return_value = dict(mode='fast', state=pose, probabilities=scores)
+                    current = frame()
+                    self.assertEqual(current['state'], state)
+                    self.assertFalse(current.get('provisional'))
+                    if state == 'studying':
+                        self.assertGreaterEqual(current['probabilities']['studying'], .85)
+                desktop.capture.assert_not_called()
+
+    def test_first_response_cannot_claim_learning_without_a_visible_person(self):
+        model = live.StartingModel()
+        for hints in [{}, dict(person=False), dict(person=False, empty=False)]:
+            self.assertFalse(model.classify_pose(b'fixture', hints=hints)['observed'])
+
+    def test_window_poll_picks_up_late_permission_and_clears_revoked_state(self):
+        from unittest.mock import Mock
+        desktop = Mock()
+        desktop.permitted.return_value = False
+        desktop.active.return_value = None
+        with running(live.Handler) as (server, origin):
+            live.configure(server, Mock(), 'Fixture', unity=True, desktop=desktop, auto_screen=True)
+            with server.screen:
+                def post(path):
+                    call = Request(origin + path, data=b'', headers={
+                        'Origin': origin, 'X-Session-Token': server.token, 'X-Check-Screen-Permission': '1'})
+                    with urlopen(call) as response:
+                        return json.load(response)
+                self.assertFalse(post('/api/study/permission')['enabled'])
+                desktop.permitted.return_value = True
+                self.assertTrue(post('/api/study-window').get('screen_enabled'))
+                self.assertTrue(server.screen.enabled)
+                desktop.permitted.return_value = False
+                self.assertFalse(post('/api/study/permission')['enabled'])
+                self.assertFalse(server.screen.enabled)
+
+    def test_empty_camera_preempts_busy_model_without_screen_access(self):
+        from unittest.mock import Mock
+        backend = Mock()
+        desktop = Mock()
+        desktop.permitted.return_value = False
+        result = dict(mode='fast', state='away', camera_confirmed=True,
+                      probabilities=dict(away=1, phone=0, paper=0, screen=0, other=0, drowsy=0))
+        with running(live.Handler) as (server, url):
+            live.configure(server, backend, 'fixture', unity=True, desktop=desktop,
+                           auto_screen=True, camera_probe=lambda frame: ({}, result))
+            req = Request(url+'/api/study-frame', data=b'\xff\xd8\xfffixture', headers={
+                'Content-Type': 'image/jpeg', 'Origin': url, 'X-Session-Token': server.token})
+            with server.screen, server.model_lock, urlopen(req, timeout=2) as response:
+                frame = json.load(response)
+            self.assertEqual(frame['state'], 'away')
+            self.assertTrue(frame['camera_confirmed'] and frame['camera_only'])
+            backend.classify_pose.assert_not_called()
+            desktop.permitted.assert_called_once()  # Initialization only, never on the empty frame.
+            desktop.capture.assert_not_called()
+
     def test_study_frame_automatically_checks_the_active_window_after_permission(self):
         class Desktop:
             active_window = Window('11', 22, 'chrome.exe', 'Chrome', '교재.pdf')

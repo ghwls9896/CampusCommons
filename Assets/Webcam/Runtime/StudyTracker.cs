@@ -57,12 +57,23 @@ namespace CampusCommons.Webcam
         public bool WaitingForWindowDecision { get; private set; }
         public string Label { get; private set; }
 
-        public void Observe(double capturedAt, double[] scores, bool screenAgrees = false, double? receivedAt = null)
+        public void Observe(double capturedAt, double[] scores, bool screenAgrees = false, double? receivedAt = null,
+            bool cameraConfirmed = false)
         {
             if (double.IsNaN(capturedAt) || double.IsInfinity(capturedAt) || !ValidScores(scores)) return;
             if (capturedAt <= lastCapture) return;
             if (capturedAt - lastCapture > EvidenceWindow) Break();
             if (double.IsNaN(lastCapture)) committedUntil = capturedAt;
+            // Explicitly verified handset / vacant seat events must stop credit immediately.
+            // Keep ordinary single-frame pose guesses on the existing debounce path.
+            bool verified = cameraConfirmed && (scores[1] >= .75 || scores[3] >= .75);
+            if (verified)
+            {
+                samples.Clear();
+                if (timeTransitionPending) committedUntil = Math.Max(committedUntil, lastCapture);
+                studying = timeTransitionPending = false;
+                Label = scores[1] >= .75 ? "phone" : "away";
+            }
             lastCapture = capturedAt;
 
             samples.RemoveAll(sample => capturedAt - sample.CapturedAt > EvidenceWindow);
@@ -92,20 +103,24 @@ namespace CampusCommons.Webcam
             double labelDelay = (candidate == Studying || candidate == Other) &&
                 weightedScores[best] / totalWeight >= .75 ? 1 :
                 candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (candidate != "drowsy" && capturedAt - labelCandidateSince >= labelDelay)
+            if (candidate != "drowsy" && candidate != "phone" && capturedAt - labelCandidateSince >= labelDelay)
                 Label = candidate;
 
             int raw = 0;
             for (int i = 1; i < scores.Length; i++)
                 if (scores[i] > scores[raw]) raw = i;
-            bool cameraActivity = raw == 1 || raw == 3 || raw == 4;
-            // Sleep must repeat, and its label must disappear as soon as the evidence changes.
+            // Unverified handset candidates need two consecutive observations in the same window.
+            // Do not let a single pose, or a weighted average, set or retain the phone label.
+            bool handset = raw == 1 && scores[1] >= .75;
+            if (Label == "phone" && !handset) Label = null;
+            if (handset && previousCameraActivity == 1) Label = "phone";
             if ((Label == "drowsy" && raw != 4) || (Label == "away" && raw != 3))
                 Label = null;
-            if (cameraActivity && ((raw != 4 && scores[raw] >= .75) ||
+            bool bodyPose = raw == 3 || raw == 4;
+            if (bodyPose && ((raw == 3 && scores[raw] >= .75) ||
                 (raw == previousCameraActivity && scores[raw] >= .35)))
                 Label = States[raw];
-            previousCameraActivity = cameraActivity && scores[raw] >= .35 ? raw : -1;
+            previousCameraActivity = handset || (bodyPose && scores[raw] >= .35) ? raw : -1;
 
             if (studyEvidence == studying)
             {
