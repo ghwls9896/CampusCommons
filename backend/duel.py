@@ -21,7 +21,7 @@ from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
-GRADE_RETRY_DELAYS = (1, 3)  # Seconds between attempts within the same grading deadline.
+DUEL_RETRY_DELAYS = (1, 3)  # Seconds between attempts within the original deadline.
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
 
 
@@ -281,27 +281,46 @@ class Duel:
         rd.message = rd.failed_at = ''
         rd.job = asyncio.create_task(self.run_job(rd, phase))
 
+    async def sheet_request(self, request, timeout, retry_message):
+        delays = iter(DUEL_RETRY_DELAYS)
+        async with asyncio.timeout(timeout + (90 if self.hosted_quiz else 0)):
+            while True:
+                try:
+                    # Every attempt goes through the normal quota checks. Release the
+                    # shared quiz/escape worker before waiting for the next attempt.
+                    async with self.worker:
+                        return await request()
+                except QuizError as exc:
+                    if exc.code != 'provider_unavailable' or not 500 <= exc.status < 600:
+                        raise
+                    delay = next(delays, None)
+                    if delay is None:
+                        raise QuizError(exc.code, retry_message, exc.status) from exc
+                    await asyncio.sleep(delay)
+
     async def generate_sheet(self, rd, sheet):
+        async def generate():
+            self.use_budget()
+            if not self.hosted_quiz:
+                return await self.generator(sheet.pdf, sheet.pages, self.settings.api_key,
+                                            self.settings.model, client, rd.target_level)
+            # A retry must use the same difficulty as the other player's completed set,
+            # including during an upgrade from a standard-difficulty deployment.
+            other = next((s for s in rd.sheets if s.questions), None)
+            target = other.applied_level if other else rd.target_level
+            quiz = await self.hosted_quiz.generate(sheet.pdf, sheet.pages, client, target)
+            sheet.applied_level = quiz.get('target_level')
+            other = next((s for s in rd.sheets if s.questions), None)
+            if other and sheet.applied_level != other.applied_level:
+                raise QuizError('quiz_service_changed', '출제 중 서버 버전이 바뀌었습니다. 두 사람이 다시 착석해 주세요.', 503)
+            return quiz
+
         try:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
-            async with self.worker, httpx.AsyncClient() as client:
-                self.use_budget()
-                timeout = self.settings.generation_timeout + (90 if self.hosted_quiz else 0)
-                async with asyncio.timeout(timeout):
-                    if self.hosted_quiz:
-                        # If an older deployment produced the other set, keep both on
-                        # the same three standard stages, even during a Render rollout.
-                        other = next((s for s in rd.sheets if s.questions), None)
-                        target = other.applied_level if other else rd.target_level
-                        quiz = await self.hosted_quiz.generate(sheet.pdf, sheet.pages, client, target)
-                        sheet.applied_level = quiz.get('target_level')
-                        other = next((s for s in rd.sheets if s.questions), None)
-                        if other and sheet.applied_level != other.applied_level:
-                            raise QuizError('quiz_service_changed', '출제 중 서버 버전이 바뀌었습니다. 두 사람이 다시 착석해 주세요.', 503)
-                    else:
-                        quiz = await self.generator(sheet.pdf, sheet.pages, self.settings.api_key,
-                                                    self.settings.model, client, rd.target_level)
+            async with httpx.AsyncClient() as client:
+                quiz = await self.sheet_request(generate, self.settings.generation_timeout,
+                                                '출제가 지연됐습니다. 제출한 PDF로 다시 시도해 주세요.')
                 sheet.questions = [dict(q, source_page=q['source_page'] + sheet.first_page - 1)
                                    for q in quiz['questions']]
                 sheet.pdf = None
@@ -316,24 +335,9 @@ class Duel:
     async def grade_sheet(self, sheet, client):
         if sheet.points:  # A manual retry can follow a successful grade for the other seat.
             return
-        delays = iter(GRADE_RETRY_DELAYS)
-        async with asyncio.timeout(self.settings.grading_timeout + (90 if self.hosted_quiz else 0)):
-            while True:
-                try:
-                    # Re-enter the normal quota checks on every attempt. Never hold
-                    # a shared quiz/escape worker during backoff.
-                    async with self.worker:
-                        sheet.points, sheet.accuracies, sheet.feedback = await self.score(sheet, client)
-                    return
-                except QuizError as exc:
-                    if exc.code != 'provider_unavailable' or not 500 <= exc.status < 600:
-                        raise
-                    delay = next(delays, None)
-                    if delay is None:
-                        raise QuizError('provider_unavailable',
-                                        '채점이 지연되고 있습니다. 제출한 답안은 유지됩니다. 다시 시도를 눌러 주세요.',
-                                        exc.status) from exc
-                    await asyncio.sleep(delay)
+        sheet.points, sheet.accuracies, sheet.feedback = await self.sheet_request(
+            lambda: self.score(sheet, client), self.settings.grading_timeout,
+            '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.')
 
     async def run_job(self, rd, phase):
         try:
