@@ -30,7 +30,12 @@ namespace CampusCommons.Account
         {
             if (titleFace != null) return;
             libraryArt = Resources.Load<Texture2D>("TwilightLibrary");
-            displayFace = Font.CreateDynamicFontFromOSFont(new[] { "Baskerville", "Georgia", "Times New Roman" }, 92);
+            var installed = Font.GetOSInstalledFontNames();
+            foreach (string family in new[] { "Baskerville", "Georgia", "Times New Roman" }) {
+                if (System.Array.IndexOf(installed, family) < 0) continue;
+                displayFace = Font.CreateDynamicFontFromOSFont(family, 92);
+                if (displayFace) break;
+            }
             var korean = heading.font;
             titleFace = Face(displayFace ? displayFace : korean, 92, Cream);
             headingFace = Face(korean, 38, Cream, FontStyle.Bold);
