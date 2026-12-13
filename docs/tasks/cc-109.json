@@ -1,0 +1,19 @@
+{
+  "id": "cc-109",
+  "title": "라이어룸 팀 플레이와 한글 채팅, Gemma 준비 대기 통합",
+  "owner": "HIGHCHOI",
+  "branch": "feat/cc-109-liar-integrated",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/109",
+  "scope": ["Assets/LiarGame/", "backend/liar_game/", "Assets/Account/Scripts/AccountView.ProgressHud.cs", "Tools/liar_game/modal_gemma.py", "docs/tasks/cc-104.json", "docs/tasks/cc-104.md"],
+  "shared_files": [],
+  "depends_on": ["#103", "#114"],
+  "validation": [
+    "Gemma 준비 전 503과 준비 완료, 시작 실패 및 시간 초과 검사",
+    "서버 API 권한, 준비 상태, 팀 결과, 타이머 및 추가 발언 검사",
+    "24시간 내 서버 60회·방장 20회 제한과 사전 생성 합산, 만료 후 복구 및 무료 설정 미충족 시 차단",
+    "한글 조합 중 엔터와 보내기 버튼으로 전송할 때 마지막 글자 누락 및 중복 검사",
+    "착석 시 HUD 숨김·둘러보기, 네 줄 채팅, NPC 이름표·방 안 확대·검거 다섯 구도와 카메라 복원",
+    "Gemma 근거별 요청 수와 부분 재시도, 친구 입퇴장과 방장 입력란, 말풍선과 결과의 발언 일치·지목 비교",
+    "Unity 6000.4.5f1 Play Mode와 macOS 빌드"
+  ]
+}
