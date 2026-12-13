@@ -138,10 +138,6 @@ namespace CampusCommons.Webcam
             warmModel = null;
         }
 
-        void LateUpdate()
-        {
-            if(IsAvailable && focused){Cursor.lockState=CursorLockMode.None;Cursor.visible=true;}
-        }
         public void ToggleStudy()
         {
             if (IsRunning || openingPreview) EndStudy();

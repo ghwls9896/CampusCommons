@@ -199,7 +199,23 @@ namespace CampusCommons.TeamShop.Editor
                 inventory.SetOpen(false);
                 await Until(() => UnityEngine.Object.FindAnyObjectByType<StyleShopNpc>());
                 var open = typeof(StyleShopRuntime).GetMethod("SetOpen", Private);
+                player.SetFirstPerson(true);
                 open.Invoke(shop, new object[] { true });
+                var yaw = typeof(Player).GetField("yaw", Private);
+                var pitch = typeof(Player).GetField("pitch", Private);
+                var position = player.transform.position;
+                float x = (float)yaw.GetValue(player), y = (float)pitch.GetValue(player);
+                var input = typeof(Player).GetMethod("UpdateInput", Private);
+                foreach (bool held in new[] { false, true })
+                {
+                    input.Invoke(player, new object[] { held, 3f, 2f });
+                    Check((float)yaw.GetValue(player) == x && (float)pitch.GetValue(player) == y &&
+                        position == player.transform.position && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+                        "Shop must block camera rotation and movement even while right-clicking");
+                }
+                Check(shop.IsOpen && player.IsFirstPerson && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+                    "First-person shop should leave the pointer available");
+                player.SetFirstPerson(false);
                 Check(shop.PriceLabel(Fx).Contains("100"), "server price missing");
                 var hold = fixture.hold = new TaskCompletionSource<bool>();
                 fixture.loseReceipt = true;

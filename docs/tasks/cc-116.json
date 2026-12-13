@@ -1,0 +1,20 @@
+{
+  "id": "cc-116",
+  "title": "1인칭 기본 회전 유지와 공부·상점별 커서 처리",
+  "owner": "ghwls9896",
+  "branch": "codex/cc-116-cursor",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/116",
+  "scope": [
+    "Assets/GrandLibrary/Scripts/Player.cs",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
+    "Assets/GrandLibrary/Scripts/CampusCursor.cs",
+    "Assets/GrandLibrary/Scripts/CampusCursor.cs.meta",
+    "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs",
+    "Assets/TeamShop/Editor/CoinShopPlayChecks.cs",
+    "docs/tasks/cc-116.json",
+    "docs/tasks/cc-116.md"
+  ],
+  "shared_files": ["Assets/GrandLibrary/Scripts/Player.cs"],
+  "depends_on": [],
+  "validation": ["Unity 6000.4.5f1 컴파일 및 Play Mode 시점 전환과 커서 확인", "팀 검사"]
+}
