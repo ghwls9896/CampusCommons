@@ -34,13 +34,12 @@ public static class LocalIntegrationAudit
    if(!AccountGate.Instance.Ready || !study || Time.timeSinceLevelLoad<2)return;
    var player=UnityEngine.Object.FindAnyObjectByType<Player>();
    if(liveStage==0){
-    liveSeat=UnityEngine.Object.FindObjectsByType<Seat>().First(x=>!x.occupant && Mathf.Abs(x.transform.position.x)<30);
+    liveSeat=UnityEngine.Object.FindObjectsByType<Seat>().First(x=>!x.occupant && x.GetComponentInParent<StudySeatGroup>());
     var body=player.GetComponent<CharacterController>();body.enabled=false;player.transform.position=liveSeat.transform.position-Vector3.up*.6f;body.enabled=true;
     if(!player.TrySit(liveSeat))throw new Exception("LIVE_SEAT_FAILED");liveStage=1;liveAt=EditorApplication.timeSinceStartup;return;
    }
    if(liveStage==1){
-    if(study.IsRunning)throw new Exception("Inference auto-started on seating");
-    if(study.PreviewReady){Debug.Log("LIVE_PREVIEW_READY_NO_INFERENCE");study.StartStudy();liveStage=2;liveAt=EditorApplication.timeSinceStartup;}
+    if(study.PreviewReady && study.IsRunning){Debug.Log("LIVE_SEAT_AUTO_START");liveStage=2;liveAt=EditorApplication.timeSinceStartup;}
     else if(EditorApplication.timeSinceStartup-liveAt>40)throw new Exception("LIVE_CAMERA_NOT_READY: "+study.Status);
     return;
    }
@@ -49,7 +48,7 @@ public static class LocalIntegrationAudit
     if(labels.Contains(study.Status)){
      var local=(LocalStudyProcess)typeof(LobbyStudyWebcam).GetField("local",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).GetValue(study);
      study.EndStudy();if(study.IsRunning||study.PreviewReady||liveSeat.occupant||local.Alive)throw new Exception("LIVE_EXIT_CLEANUP_FAILED");
-     Debug.Log("LIVE_WEBCAM_QEV_PASS: preview, manual inference, valid five-class response, camera/process shutdown and standing; no frames saved");SessionState.EraseString(Key);EditorApplication.Exit(0);
+     Debug.Log("LIVE_WEBCAM_QEV_PASS: preview, automatic inference, valid five-class response, camera/process shutdown and standing; no frames saved");SessionState.EraseString(Key);EditorApplication.Exit(0);
     }else if(!study.IsRunning)throw new Exception("LIVE_INFERENCE_STOPPED: "+study.Status);
     else if(EditorApplication.timeSinceStartup-liveAt>80)throw new Exception("LIVE_INFERENCE_TIMEOUT");
    }

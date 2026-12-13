@@ -293,7 +293,7 @@ namespace CampusCommons.Multiplayer
                 if (fx != 0 && shopEffects == null)
                     shopEffects = new StyleShopEffects(root, root.gameObject.layer);
                 shopEffects?.ApplyMask(fx);
-                study.Present(seat && seat.GetComponentInParent<StudySeatGroup>() ? seat : null, peer.study_activity);
+                study.Present(InSpace(peer.pose.x, Portal.Space.Library) ? seat : null, peer.study_activity);
                 if (seated == sitting) return;
                 seated = sitting;
                 if (visual) visual.localPosition = standingOffset + (seated ? new Vector3(0f, -.24f, -.05f) : Vector3.zero);

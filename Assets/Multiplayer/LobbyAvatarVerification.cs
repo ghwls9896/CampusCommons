@@ -119,6 +119,28 @@ namespace CampusCommons.Multiplayer
             CheckShopEffects(avatars, welcome.self_id, other, avatar);
             CheckNameplates(avatars, welcome.self_id, other);
             CheckAppearance(avatars, welcome.self_id, other, avatar, player);
+            var sofa = Array.Find(Object.FindObjectsByType<Seat>(FindObjectsSortMode.None),
+                seat => seat.name.StartsWith("Sofa Seat ", StringComparison.Ordinal));
+            Require(sofa, "Missing lobby sofa");
+            var anchor = sofa.transform.position - Vector3.up * .72f;
+            other.pose = new LobbyMove { x = anchor.x, y = anchor.y, z = anchor.z, motion = "idle" };
+            other.study_activity = "phone";
+            other.shop_fx_mask = 1;
+            avatars.Apply(welcome.self_id, welcome.players);
+            var props = GameObject.Find("Study activity props");
+            Require(props && Vector3.Distance(props.transform.position, sofa.transform.position) < .01f,
+                "Remote study activity missing at the lobby sofa");
+            var star = avatar.Find(StyleShopEffects.RootName + "/01 - Small stars/Star 0");
+            Require(star && star.gameObject.activeInHierarchy, "Study props hid the remote shop effect.");
+            other.shop_fx_mask = 0;
+            avatars.Apply(welcome.self_id, welcome.players);
+            Require(!star.gameObject.activeInHierarchy && props.activeInHierarchy,
+                "Changing the effect while seated must preserve the active study props.");
+            other.shop_fx_mask = 1;
+            other.pose.x += 1f;
+            avatars.Apply(welcome.self_id, welcome.players);
+            Require(star.gameObject.activeInHierarchy && !props.activeInHierarchy,
+                "Leaving a seat must remove study props without removing the equipped effect.");
             avatars.Apply(welcome.self_id, new[] { welcome.players[0] });
             Require(!avatar.gameObject.activeSelf, "Departed avatar remained visible.");
         }
@@ -149,8 +171,10 @@ namespace CampusCommons.Multiplayer
             var leg = remote.Find("Left leg");
             Vector3 standingOffset = prefabVisual ? prefabVisual.localPosition : Vector3.zero;
             quizPeer.pose = seated;
+            quizPeer.study_activity = "phone"; // Late activity from the library must not follow a room switch.
             avatars.Apply("self", peers);
             avatars.Tick();
+            Require(!GameObject.Find("Study activity props"), "A quiz seat displayed library study props.");
             Require(prefabVisual ? prefabVisual.localPosition.y < standingOffset.y - .2f :
                 leg && Quaternion.Angle(leg.localRotation, Quaternion.identity) > 65f,
                 "A participant on the real quiz chair must visibly sit.");

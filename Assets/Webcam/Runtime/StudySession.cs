@@ -3,24 +3,29 @@ namespace CampusCommons.Webcam
     // No Unity dependency: stale asynchronous results cannot revive a stopped session.
     public sealed class StudySession
     {
-        float lastFrame;
-        public void FrameSeen(float now){lastFrame=now;}
-        public bool CameraStalled(float now)=>Running && now-lastFrame>5;
+        public double FrameTime { get; private set; } = double.NegativeInfinity;
+        public long FrameNumber { get; private set; }
+        public void FrameSeen(double now) { FrameTime = now; FrameNumber++; }
+        public void DiscardFrame() { FrameTime = double.NegativeInfinity; }
+        public bool HasFreshFrame(long submitted, double now) =>
+            FrameNumber != submitted && now - FrameTime <= 1.5;
         public bool Running { get; private set; }
+        public string Activity { get; private set; }
+        public bool HasDecision => Activity != null;
         public int Epoch { get; private set; }
-        public string Label { get; private set; } = "시작을 눌러 주세요";
+        public string Label { get; private set; } = "착석 대기 중";
         public bool Begin(bool seated, bool focused)
         {
             if (!seated || !focused || Running) return false;
             Epoch++; Running=true; Label="준비 중"; return true;
         }
         public void Observe(bool seated,bool focused) { if (!seated) Stop(); }
-        public void Stop() { if(Running) Epoch++; Running=false; Label="시작을 눌러 주세요"; }
+        public void Stop() { DiscardFrame(); if(Running) Epoch++; Running=false; Activity=null; Label="착석 대기 중"; }
         public bool Apply(int epoch,string state)
         {
             var label=LabelFor(state);
             if(!Running || Epoch!=epoch || label==null)return false;
-            Label=label;return true;
+            Label=label;Activity=state;return true;
         }
         public static string LabelFor(string state)
         {

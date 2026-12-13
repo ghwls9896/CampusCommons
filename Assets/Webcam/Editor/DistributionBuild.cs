@@ -38,12 +38,15 @@ namespace CampusCommons.Webcam.Editor
             if (report.summary.platform == BuildTarget.StandaloneOSX && UnityEditor.OSXStandalone.UserBuildSettings.architecture != OSArchitecture.ARM64)
                 throw new BuildFailedException("The macOS runtime requires ARM64. Use CampusCommons > Distribution > Build macOS.");
 #endif
+            StudyAvatarSetup.ValidateForBuild();
             ValidateQuizResources(AssetDatabase.GetAllAssetPaths());
             ValidateAccountConnection(Resources.Load<TextAsset>("AccountConnection")?.text);
             try
             {
                 var manifest = JsonUtility.FromJson<RuntimePackageManifest>(File.ReadAllText(Path.Combine(Package, "manifest.json")));
                 RuntimePackageInstaller.Validate(manifest, platform);
+                if (manifest.studyProtocol != RuntimePackageManifest.CurrentStudyProtocol)
+                    throw new InvalidDataException("Automatic screen study runtime package required.");
                 if (platform == "macos-arm64" && manifest.minimumOS != "15.0") throw new InvalidDataException("macOS runtime minimum must be 15.0.");
                 string archive = Path.Combine(Package, manifest.archive);
                 if (new FileInfo(archive).Length != manifest.archiveBytes || RuntimePackageInstaller.HashFile(archive, CancellationToken.None) != manifest.sha256)
@@ -74,25 +77,42 @@ namespace CampusCommons.Webcam.Editor
             try
             {
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
-                PlayerSettings.iOS.cameraUsageDescription = "좌석에 앉으면 미리보기를 켜고, 시작을 누르면 이 기기에서만 공부 상태를 판별합니다. 영상은 저장하거나 외부로 전송하지 않습니다.";
+                PlayerSettings.iOS.cameraUsageDescription = "로비 좌석에 앉으면 웹캠과 활성 창의 보이는 영역을 이 기기에서 분석합니다. 일어나면 분석이 종료됩니다. 영상은 저장하지 않습니다.";
                 if (target == BuildTarget.StandaloneOSX) MacMinimum("15.0");
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
                     scenes = new[] { "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity" },
                     locationPathName = path, target = target, options = BuildOptions.None });
                 if (report.summary.result != BuildResult.Succeeded) throw new BuildFailedException("Distribution build failed: " + report.summary.result);
-                if (target == BuildTarget.StandaloneOSX) VerifyMacPlist(path);
+                if (target == BuildTarget.StandaloneOSX) FinalizeMacBundle(path);
                 Debug.Log("DESKTOP_DISTRIBUTION_BUILD_PASS platform=" + target + " bytes=" + report.summary.totalSize);
             }
             finally { PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, previous); PlayerSettings.iOS.cameraUsageDescription = previousCamera; MacMinimum(previousMinimum); }
         }
-        static void VerifyMacPlist(string app)
+        static void FinalizeMacBundle(string app)
         {
-            var info = new System.Diagnostics.ProcessStartInfo("/usr/bin/plutil", "-lint \"" + Path.GetFullPath(Path.Combine(app, "Contents/Info.plist")) + "\"")
+            string bundle = "\"" + Path.GetFullPath(app) + "\"";
+            RunBundleTool("/usr/bin/plutil", "-lint \"" + Path.GetFullPath(Path.Combine(app, "Contents/Info.plist")) + "\"");
+            // The camera description is written after Unity's initial ad-hoc signature.
+            const string signingKey = "CampusCommons.MacSigningIdentity";
+            string identity = Environment.GetEnvironmentVariable("CAMPUS_MAC_SIGN_SHA1")
+                ?? EditorPrefs.GetString(signingKey, "-");
+            if (identity != "-" && !System.Text.RegularExpressions.Regex.IsMatch(identity, "^[0-9a-fA-F]{40}$"))
+                throw new BuildFailedException("CAMPUS_MAC_SIGN_SHA1 must be a certificate fingerprint.");
+            RunBundleTool("/usr/bin/codesign", "--force --sign " + identity + " " + bundle);
+            RunBundleTool("/usr/bin/codesign", "--verify --deep --strict " + bundle);
+            if (identity != "-") EditorPrefs.SetString(signingKey, identity);
+        }
+        static void RunBundleTool(string executable, string arguments)
+        {
+            var info = new System.Diagnostics.ProcessStartInfo(executable, arguments)
                 { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             using (var process = System.Diagnostics.Process.Start(info))
             {
-                process.StandardOutput.ReadToEnd(); process.StandardError.ReadToEnd(); process.WaitForExit();
-                if (process.ExitCode != 0) throw new BuildFailedException("macOS rejected the generated Info.plist.");
+                var output = process.StandardOutput.ReadToEndAsync();
+                var error = process.StandardError.ReadToEndAsync();
+                process.WaitForExit();
+                if (process.ExitCode != 0)
+                    throw new BuildFailedException(executable + " failed. " + error.GetAwaiter().GetResult() + output.GetAwaiter().GetResult());
             }
         }
         // Unity serializes this macOS setting but does not expose a public typed setter.
