@@ -148,7 +148,9 @@ namespace CampusCommons.LiarGame
 
         internal bool DrawNameplates(Action<Vector2, string, int> draw)
         {
-            if (!session || !player || !roomCamera) return false;
+            if (!session) return false;
+            // Consume the nameplate pass even when hidden, or AccountView draws the local label again.
+            if (!session.ShowPlayerLabels || !player || !roomCamera) return true;
             for (int i = 0; i < seatNames.Length; i++)
             {
                 if (string.IsNullOrEmpty(seatNames[i])) continue;
