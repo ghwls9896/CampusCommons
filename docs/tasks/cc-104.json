@@ -1,0 +1,11 @@
+{
+  "id": "cc-104",
+  "title": "라이어룸 모델 준비 후 첫 요청 전달",
+  "branch": "codex/cc-104-liar-ready",
+  "owner": "HIGHCHOI",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/104",
+  "scope": ["Tools/liar_game/modal_gemma.py"],
+  "shared_files": [],
+  "depends_on": ["https://github.com/ghwls9896/CampusCommons/pull/103"],
+  "validation": ["준비 전 503, 준비 후 200, 프로세스 종료 검사", "실제 운영 Unity PDF 라운드에서 발언 및 투표 결과 확인"]
+}
