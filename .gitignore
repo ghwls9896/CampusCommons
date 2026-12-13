@@ -45,3 +45,7 @@ backend/*.pdf
 /Assets/SunboxGames.meta
 /Assets/Resources/TeamAvatar/
 /Assets/Resources/TeamAvatar.meta
+
+# Lovely Animals PACK is restored from each developer's Unity Asset Store cache.
+/Assets/JKT_Art/
+/Assets/JKT_Art.meta

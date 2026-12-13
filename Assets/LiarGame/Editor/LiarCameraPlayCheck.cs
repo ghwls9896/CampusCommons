@@ -32,7 +32,9 @@ namespace CampusCommons.LiarGame.Editor
         private static float fov;
         private static Dictionary<Renderer, int> originalLayers;
 
-        public static void Run()
+        public static void Run() => LiarNpcSetup.WhenReady(StartCheck);
+
+        private static void StartCheck()
         {
             EditorSceneManager.OpenScene("Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity");
             SessionState.SetBool(Key, true);
@@ -262,6 +264,20 @@ namespace CampusCommons.LiarGame.Editor
             stage = screen.GetComponent<LiarGame3DStage>();
             typeof(LiarGame3DStage).GetMethod("UseRoomSeats", Private).Invoke(stage, new object[] { seats.Take(6).ToArray() });
             parent.SetActive(true);
+            var actors = stage.GetComponentsInChildren<LiarNpcIdentity>(true).OrderBy(npc => npc.Index).ToArray();
+            Check(actors.Length == 6, "Expected six NPC seats");
+            string[] models = { "Cat", "LOVEDUCK", "penguin", "sheep", "mole_attack", "FLOWER" };
+            var prefabs = new SerializedObject(stage).FindProperty("npcPrefabs");
+            for (int i = 0; i < actors.Length; i++)
+            {
+                var source = prefabs.GetArrayElementAtIndex(i).objectReferenceValue;
+                var model = actors[i].transform.Find("Character Model");
+                Check(source && source.name == models[i] && model, "Missing or misplaced Lovely Animals NPC " + Names[i]);
+                Check(model.GetComponentsInChildren<Renderer>(true).Any(r => r.enabled && r.sharedMaterial &&
+                    (r is SkinnedMeshRenderer skinned ? skinned.sharedMesh :
+                        r.TryGetComponent<MeshFilter>(out var mesh) ? mesh.sharedMesh : null)),
+                    "NPC has no renderable mesh " + Names[i]);
+            }
             CheckInvitation();
             Check(!PlayerLabels, "Player labels cover setup");
             stage.SetSetupLayout(false);

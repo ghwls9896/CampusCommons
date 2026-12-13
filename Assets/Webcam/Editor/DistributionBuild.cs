@@ -65,6 +65,18 @@ namespace CampusCommons.Webcam.Editor
             throw new BuildFailedException("Build the macOS distribution on an Apple Silicon Mac.");
 #endif
         }
+        public static void MacBatch() => Batch(Mac);
+        public static void WindowsBatch() => Batch(Windows);
+
+        static void Batch(Action build)
+        {
+            CampusCommons.LiarGame.Editor.LiarNpcSetup.WhenReady(() =>
+            {
+                try { build(); EditorApplication.Exit(0); }
+                catch (Exception e) { Debug.LogException(e); EditorApplication.Exit(1); }
+            });
+        }
+
         [MenuItem("CampusCommons/Distribution/Build Windows (x64)")]
         public static void Windows() => Build(BuildTarget.StandaloneWindows64, "Builds/CampusCommons-windows-x64/CampusCommons.exe");
         static void Build(BuildTarget target, string path)
