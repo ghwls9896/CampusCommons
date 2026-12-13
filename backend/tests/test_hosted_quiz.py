@@ -163,7 +163,7 @@ def test_duel_reserves_each_oregon_grading_attempt(monkeypatch, deny_retry):
     import duel
     from hosted_quiz import OregonQuiz
     monkeypatch.setenv('QUIZ_WORKER_TOKEN', 'fixture')
-    monkeypatch.setattr(duel, 'DUEL_RETRY_DELAYS', (0, 0))
+    monkeypatch.setattr(duel, 'GRADE_RETRY_DELAYS', (0, 0, 0))
     paths = []
 
     def handle(request):

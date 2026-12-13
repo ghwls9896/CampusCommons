@@ -21,7 +21,10 @@ from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
-DUEL_RETRY_DELAYS = (1, 3)  # Seconds between attempts within the original deadline.
+# A longer final pause for a submitted answer survives bursts of Gemini 503s.
+# At most 2 * (3 generation + 4 grading) attempts per duel before manual retries.
+GENERATION_RETRY_DELAYS = (1, 3)
+GRADE_RETRY_DELAYS = (1, 3, 12)
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
 
 
@@ -281,8 +284,8 @@ class Duel:
         rd.message = rd.failed_at = ''
         rd.job = asyncio.create_task(self.run_job(rd, phase))
 
-    async def sheet_request(self, request, timeout, retry_message):
-        delays = iter(DUEL_RETRY_DELAYS)
+    async def sheet_request(self, request, timeout, retry_delays, retry_message):
+        delays = iter(retry_delays)
         async with asyncio.timeout(timeout + (90 if self.hosted_quiz else 0)):
             while True:
                 try:
@@ -319,8 +322,9 @@ class Duel:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
             async with httpx.AsyncClient() as client:
-                quiz = await self.sheet_request(generate, self.settings.generation_timeout,
-                                                '출제가 지연됐습니다. 제출한 PDF로 다시 시도해 주세요.')
+                quiz = await self.sheet_request(
+                    generate, self.settings.generation_timeout, GENERATION_RETRY_DELAYS,
+                    '출제가 지연됐습니다. 제출한 PDF로 다시 시도해 주세요.')
                 sheet.questions = [dict(q, source_page=q['source_page'] + sheet.first_page - 1)
                                    for q in quiz['questions']]
                 sheet.pdf = None
@@ -336,7 +340,7 @@ class Duel:
         if sheet.points:  # A manual retry can follow a successful grade for the other seat.
             return
         sheet.points, sheet.accuracies, sheet.feedback = await self.sheet_request(
-            lambda: self.score(sheet, client), self.settings.grading_timeout,
+            lambda: self.score(sheet, client), self.settings.grading_timeout, GRADE_RETRY_DELAYS,
             '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.')
 
     async def run_job(self, rd, phase):
