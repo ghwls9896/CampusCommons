@@ -1,0 +1,24 @@
+{
+  "id": "cc-113",
+  "title": "[공간] 퀴즈룸·라이어룸·로비 마감과 라이어룸 이름표 개선",
+  "owner": "ghwls9896",
+  "branch": "codex/cc-113-salon",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/113",
+  "scope": [
+    "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity",
+    "Assets/StudyImmersive/SalonFinish/",
+    "Assets/StudyImmersive/SalonFinish.meta",
+    "Assets/LiarGame/Scripts/LiarGame3DStage.cs",
+    "Assets/LiarGame/Scripts/LiarGameMafiaRoom.cs",
+    "Assets/LiarGame/Scripts/LiarGameScreen.cs"
+  ],
+  "shared_files": [
+    "Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity"
+  ],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 씬 렌더링, 좌석과 출입 검사",
+    "퀴즈 진행과 라이어룸 이름표 검사",
+    "python Tools/team/check.py --base origin/main"
+  ]
+}
