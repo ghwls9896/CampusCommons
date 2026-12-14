@@ -285,9 +285,9 @@ class Duel:
         rd.message = rd.failed_at = ''
         rd.job = asyncio.create_task(self.run_job(rd, phase))
 
-    async def sheet_request(self, request, timeout, retry_delays, retry_message):
+    async def sheet_request(self, request, timeout, retry_delays, retry_message, *, grading=False):
         async with asyncio.timeout(timeout + (90 if self.hosted_quiz else 0)):
-            return await run_request(self.worker, request, retry_delays, retry_message)
+            return await run_request(self.worker, request, retry_delays, retry_message, grading=grading)
 
     async def generate_sheet(self, rd, sheet):
         async def generate():
@@ -340,7 +340,7 @@ class Duel:
             return
         sheet.points, sheet.accuracies, sheet.feedback = await self.sheet_request(
             lambda: self.score(sheet, client), self.settings.grading_timeout, GRADE_RETRY_DELAYS,
-            '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.')
+            '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.', grading=True)
 
     async def run_job(self, rd, phase):
         try:
