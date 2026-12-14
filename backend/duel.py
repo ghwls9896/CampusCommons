@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import binascii
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from generation import GENERATION_RETRY_DELAYS, run_request
 from hosted_quiz import OregonQuiz
 from lobby import Appearance, Account, LobbyClose, read_account
 from progression import RoundReward
@@ -23,7 +25,6 @@ LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
 # A longer final pause for a submitted answer survives bursts of Gemini 503s.
 # At most 2 * (3 generation + 4 grading) attempts per duel before manual retries.
-GENERATION_RETRY_DELAYS = (1, 3)
 GRADE_RETRY_DELAYS = (1, 3, 12)
 LEASE = 45  # Clients poll during PDF upload, AI processing and play.
 
@@ -284,22 +285,9 @@ class Duel:
         rd.message = rd.failed_at = ''
         rd.job = asyncio.create_task(self.run_job(rd, phase))
 
-    async def sheet_request(self, request, timeout, retry_delays, retry_message):
-        delays = iter(retry_delays)
+    async def sheet_request(self, request, timeout, retry_delays, retry_message, *, grading=False):
         async with asyncio.timeout(timeout + (90 if self.hosted_quiz else 0)):
-            while True:
-                try:
-                    # Every attempt goes through the normal quota checks. Release the
-                    # shared quiz/escape worker before waiting for the next attempt.
-                    async with self.worker:
-                        return await request()
-                except QuizError as exc:
-                    if exc.code != 'provider_unavailable' or not 500 <= exc.status < 600:
-                        raise
-                    delay = next(delays, None)
-                    if delay is None:
-                        raise QuizError(exc.code, retry_message, exc.status) from exc
-                    await asyncio.sleep(delay)
+            return await run_request(self.worker, request, retry_delays, retry_message, grading=grading)
 
     async def generate_sheet(self, rd, sheet):
         async def generate():
@@ -332,16 +320,27 @@ class Duel:
             # The peer can still be selecting a file. Surface this attempt at the round barrier.
             return exc
 
+    @staticmethod
+    def matching_sheet(rd, sheet):
+        # Scope to this pair and this round. Never cache a player's quiz for a later opponent.
+        return next((other for other in rd.sheets if other is not sheet and sheet.digest
+                     and (other.digest, other.first_page, other.pages) ==
+                         (sheet.digest, sheet.first_page, sheet.pages)), None)
+
     def schedule_sheet(self, rd, sheet):
-        if not sheet.questions and sheet.generating is None:
-            sheet.generating = asyncio.create_task(self.generate_sheet(rd, sheet))
+        if sheet.questions or sheet.generating is not None:
+            return
+        peer = self.matching_sheet(rd, sheet)
+        if peer and (peer.questions or peer.generating is not None):
+            return
+        sheet.generating = asyncio.create_task(self.generate_sheet(rd, sheet))
 
     async def grade_sheet(self, sheet, client):
         if sheet.points:  # A manual retry can follow a successful grade for the other seat.
             return
         sheet.points, sheet.accuracies, sheet.feedback = await self.sheet_request(
             lambda: self.score(sheet, client), self.settings.grading_timeout, GRADE_RETRY_DELAYS,
-            '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.')
+            '채점이 지연됐습니다. 제출한 답안으로 다시 시도해 주세요.', grading=True)
 
     async def run_job(self, rd, phase):
         try:
@@ -362,6 +361,14 @@ class Duel:
             if self.round is not rd:
                 return
             if phase == 'generating':
+                for sheet in rd.sheets:
+                    if not sheet.questions:
+                        peer = self.matching_sheet(rd, sheet)
+                        if not peer or not peer.questions:
+                            raise QuizError('invalid_generation', '문제를 다시 준비해 주세요.', 502)
+                        sheet.questions = copy.deepcopy(peer.questions)
+                        sheet.applied_level = peer.applied_level
+                        sheet.pdf = None
                 start = time.monotonic()
                 for sheet in rd.sheets:
                     sheet.started = start

@@ -615,7 +615,9 @@ def test_both_duel_uploads_accepted_while_all_ai_slots_are_busy(game):
             while len(game.generated) < 4:
                 assert time.monotonic() < deadline
                 time.sleep(.01)
-            uploads = [pool.submit(game.upload, n) for n in (0, 1)]
+            # Different page selections must still queue two independent jobs.
+            uploads = [pool.submit(game.upload, 0, start_page=1, end_page=3),
+                       pool.submit(game.upload, 1)]
             for upload in uploads:
                 assert upload.result(timeout=2).is_success
             assert len(game.generated) == 4
@@ -624,3 +626,4 @@ def test_both_duel_uploads_accepted_while_all_ai_slots_are_busy(game):
             game.hold_generation.set()
         assert all(request.result(timeout=3).is_success for request in external)
         assert game.wait('playing')['question'] and len(game.generated) == 6
+        assert sorted(game.generated[-2:]) == [(3, 7), (4, 7)]
