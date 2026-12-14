@@ -1,0 +1,25 @@
+{
+  "id": "cc-138",
+  "title": "[출제] 퀴즈·탈출룸 문제와 채점 대기 단축",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-138-quiz-fast",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/138",
+  "scope": [
+    "backend/quiz.py",
+    "backend/duel.py",
+    "backend/escape_quiz.py",
+    "backend/hosted_quiz.py",
+    "backend/generation.py",
+    "backend/tests/test_fast_questions.py",
+    "backend/rooms.md"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#129",
+    "#136"
+  ],
+  "validation": [
+    "두 방 동시 합성 PDF·답안 검사와 서버 배포 전후 응답 시간 비교",
+    "조기 채점, 중복 호출·지급 방지, 장애와 한도, 백엔드 전체·Worker 검사"
+  ]
+}

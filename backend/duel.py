@@ -84,6 +84,7 @@ class Sheet:
     pages: int = 0
     first_page: int = 1
     generating: asyncio.Task | None = None
+    grading: asyncio.Task | None = None
     uploading: bool = False
     questions: list = field(default_factory=list)
     answers: list = field(default_factory=list)
@@ -172,6 +173,8 @@ class Duel:
         for sheet in self.round.sheets:
             if sheet.generating:
                 sheet.generating.cancel()
+            if sheet.grading:
+                sheet.grading.cancel()
         if self.round.job:
             self.round.job.cancel()
         self.round = Round()
@@ -228,6 +231,8 @@ class Duel:
             now = time.monotonic()
             for sheet in rd.sheets:
                 sheet.expire(now)
+                if len(sheet.answers) == len(LIMITS):
+                    self.schedule_grade(sheet)
             if all(len(sheet.answers) == 3 for sheet in rd.sheets):
                 self.start_job('grading')
 
@@ -342,6 +347,30 @@ class Duel:
             return
         sheet.generating = asyncio.create_task(self.generate_sheet(rd, sheet))
 
+    def schedule_grade(self, sheet):
+        if sheet.points or sheet.grading is not None:
+            return
+        # The server has locked all three answers. Never send exact answers
+        # or blanks to the grader when the full score is already known.
+        if all(not sheet.answers[i] or sheet.answers[i] == sheet.questions[i]['model_answer']
+               for i in (1, 2)):
+            choice, feedback = self.score_choice(sheet)
+            sheet.points = [choice] + [10 if answer else 0 for answer in sheet.answers[1:]]
+            sheet.accuracies = [points * 10 for points in sheet.points]
+            sheet.feedback = [feedback] + ['정답입니다.' if answer else '제출된 답이 없습니다.'
+                                           for answer in sheet.answers[1:]]
+            return
+        sheet.grading = asyncio.create_task(self.grade_when_finished(sheet))
+
+    async def grade_when_finished(self, sheet):
+        # Hold an error until the other player finishes. Polls cannot start
+        # more requests, and leaving the table cancels this task.
+        try:
+            async with httpx.AsyncClient() as client:
+                await self.grade_sheet(sheet, client)
+        except Exception as exc:
+            return exc
+
     async def grade_sheet(self, sheet, client):
         if sheet.points:  # A manual retry can follow a successful grade for the other seat.
             return
@@ -359,9 +388,12 @@ class Duel:
                 for sheet in rd.sheets:
                     sheet.generating = None
             else:
-                async with httpx.AsyncClient() as client:
-                    outcomes = await asyncio.gather(*(self.grade_sheet(sheet, client) for sheet in rd.sheets),
-                                                    return_exceptions=True)
+                for sheet in rd.sheets:
+                    self.schedule_grade(sheet)
+                outcomes = await asyncio.gather(*(sheet.grading for sheet in rd.sheets
+                                                  if sheet.grading is not None), return_exceptions=True)
+                for sheet in rd.sheets:
+                    sheet.grading = None
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     raise outcome
@@ -403,11 +435,14 @@ class Duel:
         finally:
             rd.job = None
 
-    async def score(self, sheet, client):
+    @staticmethod
+    def score_choice(sheet):
         choice = 10 if sheet.answers[0] == sheet.questions[0]['correct_index'] else 0
         first_feedback = '정답입니다.' if choice else ('제출된 답이 없습니다.' if sheet.answers[0] < 0 else '선택한 보기가 정답과 다릅니다.')
-        if not any(sheet.answers[1:]):
-            return [choice, 0, 0], [choice * 10, 0, 0], [first_feedback, '제출된 답이 없습니다.', '제출된 답이 없습니다.']
+        return choice, first_feedback
+
+    async def score(self, sheet, client):
+        choice, first_feedback = self.score_choice(sheet)
         answers = [AnswerSubmission(level=i + 1, prompt=sheet.questions[i]['prompt'],
                                     model_answer=sheet.questions[i]['model_answer'],
                                     grading_criteria=sheet.questions[i]['grading_criteria'],

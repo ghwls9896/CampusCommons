@@ -73,6 +73,8 @@ class HostedQuiz:
             'model_unavailable': '퀴즈 서버에 설정된 모델을 사용할 수 없습니다.',
             'server_configuration': '퀴즈 서버의 출제 설정을 확인해 주세요.',
         }
+        if response.status_code == 408 and path == '/v1/escape/quizzes' and code in (None, 'upload_timeout'):
+            raise QuizError('generation_timeout', '출제 서버 전송 시간이 초과됐습니다.', 504)
         if isinstance(code, str) and code in messages:
             raise QuizError(code, messages[code], response.status_code)
         if code is None and response.status_code in (502, 503, 504):
