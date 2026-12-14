@@ -1,0 +1,23 @@
+{
+  "id": "cc-134",
+  "title": "[로비] 다른 사람의 공부 상태를 아바타 머리 위에 크게 표시",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-134-study-nameplates",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/134",
+  "scope": [
+    "Assets/Account/Scripts/AccountView.cs",
+    "Assets/Multiplayer/LibraryLobby.cs",
+    "Assets/Multiplayer/LobbyAvatars.cs",
+    "Assets/Multiplayer/LobbyAvatarVerification.cs",
+    "Assets/Webcam/Runtime/StudyAvatarPresentation.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#107",
+    "#133"
+  ],
+  "validation": [
+    "Unity 6000.4.5f1에서 같은 로비의 여러 참가자, 늦은 입장, 다섯 상태 전환·측정 중단·퇴석·퇴장·퀴즈룸 검사",
+    "로비에서 이름·레벨과 상태 표시 배치 확인 및 macOS·Windows 빌드 검사"
+  ]
+}
