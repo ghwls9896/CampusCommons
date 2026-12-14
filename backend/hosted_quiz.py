@@ -25,6 +25,10 @@ class HostedQuiz:
             response = await client.post(self.ORIGIN + path, follow_redirects=False,
                                          headers={'X-Quiz-Token': self._token, **kwargs.pop('headers', {})},
                                          **kwargs)
+        except httpx.TimeoutException as exc:
+            raise QuizError('generation_timeout', '출제 서버 응답 시간이 초과됐습니다.', 504) from exc
+        except httpx.NetworkError as exc:
+            raise QuizError('provider_unavailable', '출제 서버와 연결이 끊어졌습니다.', 502) from exc
         except httpx.RequestError as exc:
             raise QuizError('quiz_service_unavailable', '퀴즈 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.', 503) from exc
 
@@ -54,6 +58,8 @@ class HostedQuiz:
             'provider_payload_too_large': 'AI 요청 용량이 한도를 초과했습니다. 선택한 페이지 범위를 줄여 주세요.',
             'provider_invalid_request': 'AI가 요청 형식을 처리하지 못했습니다. 문제가 반복되면 서버 관리자에게 알려 주세요.',
             'provider_unavailable': 'AI 서비스가 요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+            'generation_timeout': 'AI 응답 시간이 초과됐습니다. 잠시 후 다시 시도해 주세요.',
+            'invalid_generation': '생성된 문항을 검증하지 못했습니다. 다시 시도해 주세요.',
             'provider_access': '퀴즈 서버의 AI 사용 권한을 확인해 주세요.',
             'provider_region': 'Gemini가 서버의 접속 지역을 허용하지 않습니다. 서버 관리자에게 알려 주세요.',
             'provider_precondition': '서버 관리자가 Gemini 프로젝트의 이용 조건을 확인해야 합니다.',
@@ -62,6 +68,8 @@ class HostedQuiz:
         }
         if isinstance(code, str) and code in messages:
             raise QuizError(code, messages[code], response.status_code)
+        if code is None and response.status_code in (502, 503, 504):
+            raise QuizError('provider_unavailable', messages['provider_unavailable'], response.status_code)
         raise QuizError('quiz_service_unavailable', '퀴즈 서버가 요청을 완료하지 못했습니다. 다시 시도해 주세요.', 502)
 
     async def generate(self, pdf: bytes, pages: int, client: httpx.AsyncClient, target_level: int | None):
