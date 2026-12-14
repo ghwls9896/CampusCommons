@@ -646,8 +646,20 @@ COMPARISON_TASKS = {
     "difference": "PDF에 나온 A와 B의 목적이나 작동 방식의 실제 차이 하나를 설명해.",
 }
 CLUE_TONE_EXAMPLES = (
-    ("이 알고리즘은 각 단계에서 최적의 선택을 수행한다.", "이건 매 순간 가장 좋아 보이는 선택을 하는 방식이야."),
-    ("이 자료구조는 먼저 입력된 요소가 먼저 출력되는 특징을 가진다.", "이건 먼저 넣은 것부터 차례대로 꺼내는 구조야."),
+    ("이건 매 순간 가장 좋아 보이는 선택을 하는 방식이야.", "난 나중 일은 일단 접어 두고 지금 제일 끌리는 걸 골라."),
+    ("이건 먼저 넣은 것부터 차례대로 꺼내는 구조야.", "내 뒤에 사람이 더 와도 내 차례는 그대로잖아."),
+)
+SPEECH_RULES = (
+    "친구들끼리 라이어 게임 중이야. 아는 친구는 눈치채고 모르는 친구는 헷갈리게 말해. "
+    "근거에서 특징 하나를 골라 그 때문에 겪을 법한 상황이나 선택을 짧은 비유로 보여 줘. "
+    "원인과 결과의 방향을 지키고 근거에 없는 성질을 덧붙이지 마. "
+    "정의, 정답 이름과 번역, 역할, 자료 인용, 변수, 수식, 쪽수, 질문, 말머리와 추임새는 빼. "
+    "한 명당 15~45자, 친구한테 툭 던지는 한국어 반말 한 문장. 같은 시작과 말끝을 반복하지 마."
+)
+SLIDE_ARTIFACT = re.compile(
+    r"""[□■▪•�☐◦◆→⇒{}<>_=\\‘’“”"'「」]|(?:^|[^a-zA-Z])(?:[a-zA-Z]|[a-z][ijk])(?:$|[^a-zA-Z])|"""
+    r"교재|원문|발췌|자료에|표시해 둔|표현이 눈에|부분이 기억|부분을 떠올|힌트라면|"
+    r"이 개념|이 용어|이 알고리즘|이 자료구조|(?:각각의|이고|이며|무게와|가치가|일 때|할 때|가장|으로|에서)[.!]?$"
 )
 FORMAL_CLUE_ENDING = re.compile(
     r"""(?:[가-힣](?:다|요|죠|함|됨|임)|있음|없음|같음|시오|습니까|하오)(?=["'”’)]*\s*(?:[.!?。！？…]|$))"""
@@ -660,8 +672,8 @@ CITED_DIALOGUE_SECONDS = 18
 
 
 def clue_issue(clue, answer_pattern):
-    if not 12 <= len(clue) <= 130:
-        return "field_length", "12~130자 안에서 한 문장으로 설명해."
+    if not 12 <= len(clue) <= 60:
+        return "field_length", "15~45자 안에서 짧은 한 문장으로 말해."
     if (
         not re.search(r"[가-힣]", clue)
         or re.search(r"[\r\n?？]|(?<![A-Za-z0-9_])PDF(?![A-Za-z0-9_])", clue, re.IGNORECASE)
@@ -670,9 +682,12 @@ def clue_issue(clue, answer_pattern):
         return "clue_format", "PDF에서 뒷받침하는 사실 하나를 한국어 한 문장으로 써."
     if answer_pattern.search(clue) or re.search(r"제시어|라이어|\[개념명\]", clue):
         return "term_leak", "개념명, 번역명, 역할을 전부 빼고 특징만 말해."
+    if (SLIDE_ARTIFACT.search(clue)
+            or re.search(r"뭔가 중요|잘 모르겠|설명하기 어려|알 사람은|다들 알|느낌적인 느낌", clue)):
+        return "clue_format", "자료의 문구나 기호는 빼고, 어떤 상황에서 무엇이 달라지는지 네 말로 말해."
     if re.search(r"(?:^|\s)[-~–—]\s*[가-힣]", clue) or FORMAL_CLUE_ENDING.search(clue):
         return "tone", "뜻을 바꾸지 말고 어미를 문맥에 맞는 자연스러운 반말로 다시 써."
-    if any(clue.rstrip(".!。") == sample.rstrip(".!。") for _, sample in CLUE_TONE_EXAMPLES):
+    if any(clue_key(clue) == clue_key(sample) for pair in CLUE_TONE_EXAMPLES for sample in pair):
         return "clue_format", "예문의 내용을 복사하지 말고 배정된 PDF 근거를 다시 읽어."
     return None
 
@@ -712,8 +727,9 @@ def dialogue_model_call(config, prompt, keys, *, review, retry, timeout, client=
         "required": list(keys),
         "additionalProperties": False,
     }
+    speaking = all(key.isdigit() for key in keys)
     return llm_json(
-        config, prompt, schema=schema, temperature=0 if review else (0.4 if retry else 0.2),
+        config, prompt, schema=schema, temperature=0 if review else (0.55 if speaking else 0.2),
         max_tokens=128 if review else max(180, len(keys) * 78),
         timeout=timeout, client=client,
     )
@@ -730,6 +746,7 @@ def dialogue_prompt(keys, tasks, sources, *, candidates=None, feedback=None):
 [검토할 문장]
 {submitted}
 각 키의 내용을 배정된 PDF 근거로 확인하고 독립적으로 판정해. PDF가 명시하거나 직접 뒷받침하는 사실만 true야.
+일상 비유는 사물의 이름이 원문에 없어도 돼. 비유가 나타내는 관계나 선택의 결과가 해당 근거에서 따라오면 true야. 아무 특징도 없거나 정반대 상황에도 똑같이 맞는 말은 false야.
 처리 순서, 방향, 조건을 특히 확인해. 주장이 여러 개면 전부 맞아야 해. 근거가 없거나 반대인 사실이 하나라도 있으면 해당 키만 false야.
 문서 사용 안내와 제시어 추천은 개념에 대한 사실로 인정하지 마. 두 개념의 차이는 양쪽 근거를 대조해. 문장의 높임말, 말끝, 개념 이름 사용은 이 사실 판정에서 평가하지 마.
 요청된 키와 true/false만 있는 JSON 객체를 반환해."""
@@ -761,9 +778,7 @@ def dialogue_prompt(keys, tasks, sources, *, candidates=None, feedback=None):
     return f"""{context}
 [작성할 키와 배정]
 {instructions}
-숫자 키는 대학생 친구에게 말하는 자연스러운 반말 한 문장(20~55자)이야.
-배정된 근거의 구체적인 사실 하나만 말해. 개념 이름, 번역명, [개념명], 역할, 질문을 말하지 마.
-쪽수나 PDF를 인용하지 말고 내용만 말해. 같은 사실을 근거 안에서 다른 문장으로 말해도 돼. 교과서체(-이다, -한다, -된다)와 존댓말을 피하고 '-거든', '-지', '-이야' 같은 자연스러운 말끝을 써.
+숫자 키 작성 규칙은 다음과 같아. {SPEECH_RULES}
 해설 키는 근거의 조건을 지키며 각각 짧은 한 문장으로 설명해. 차이는 A와 B라는 기호 없이 실제 특징을 나란히 설명해.
 요청된 키와 문자열만 있는 JSON 객체를 반환해.{examples}{retry}"""
 
@@ -773,6 +788,8 @@ class ExtraCancelled(Exception):
 
 
 def clue_key(text):
+    # A filler or first-person prefix must not turn an old line into a new one.
+    text = re.sub(r"^(?:(?:음+|있잖아|근데|나는|난|내가|아)[\s,.…!]+)+", "", text)
     return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', text).casefold())
 
 
@@ -825,8 +842,8 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
     if first_gemma_turn:
         recovery = source_hints.recover((concept, liar_concept), (source_a, source_b), liar, answer_pattern)
         if recovery:
-            quotes = {k: recovery[k] for k in clue_keys}
-            if find_clue_issues(quotes, answer_pattern) or len({clue_key(t) for t in quotes.values()}) != 6:
+            alternatives = {k: recovery[k] for k in clue_keys}
+            if find_clue_issues(alternatives, answer_pattern) or len({clue_key(t) for t in alternatives.values()}) != 6:
                 recovery = None
     # An auto-selected pair has already paid the cold-start cost. Only limit the remaining
     # warm calls when a complete, checked, source-only turn can be served instead.
@@ -844,8 +861,10 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         return [group for group in groups if group]
 
     def speaker_prompt(keys, retry):
-        reference = draft_sources[1 if keys[0] == str(liar + 1) else 0]
-        angles = ("핵심 특징", "행동과 결과", "작동 순서", "활용 사례", "성립 조건", "일상적인 풀이")
+        side = int(keys[0] == str(liar + 1))
+        reference = re.sub(r"\(PDF \d+쪽\)|[□■▪•�☐◦◆]", " ", draft_sources[side])
+        angles = ("내가 제일 먼저 할 선택", "살짝 아쉬운 순간", "순서를 바꾸면 생길 일",
+                  "익숙한 물건에 빗댄 장면", "꼭 지켜야 해서 불편한 점", "결과를 보고 드는 생각")
         roles = []
         for key in keys:
             index = int(key) - 1
@@ -856,11 +875,20 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             roles.append(f"{key}: {PERSONAS[index]} {angle} {detail}".strip())
         if all(k in table_clues for k in keys):
             reference = "번호별로 지정한 수열 위치와 숫자를 그대로 써. 다른 값은 추측하지 마."
+        elif retry:
+            # Reuse only the reviewed explanation for this side, never the comparison.
+            own_fact = confirmed.get(("common_explanation", "liar_explanation")[side])
+            if own_fact and not re.search(r"라이어|다섯 명|공통 제시어|다른 쪽|반면", own_fact):
+                reference += "\n검토된 특징을 장면으로 바꿔 봐. " + answer_pattern.sub("이 개념", own_fact)
+            spoken = [confirmed[k] for k in clue_keys
+                      if k in confirmed and (k == str(liar + 1)) == bool(side)]
+            if spoken:
+                reference += "\n이미 나온 단서와 다른 각도를 골라. " + json.dumps(spoken, ensure_ascii=False)
         return (f"[자료]\n{reference}\n[번호별 말투와 초점]\n" + "\n".join(roles)
-                + "\n친구들이 같이 공부하다가 자기 말로 힌트를 주는 장면이야. 번호마다 근거에 있는 사실 하나만 "
-                  "20~55자 한 문장으로 말해. 자료에 없는 예시는 만들지 마. 제시어, 역할, 자료, 번호는 말하지 마. "
-                  "교과서체와 존댓말 대신 ‘더라’, ‘거든’, ‘잖아’, ‘해 봐’ 같은 편한 반말로 말끝을 다양하게 써. "
-                  "가능하면 서로 다른 단서를 골라. 위 번호를 키로 하고 대사만 값으로 적은 JSON 객체를 반환해.")
+                + "\n" + SPEECH_RULES + "\n초점이 근거에 안 맞으면 다른 각도를 골라. "
+                  "예시 말투만 참고하고 예시의 사실과 표현은 복사하지 마. "
+                + " ".join(casual for _, casual in CLUE_TONE_EXAMPLES)
+                + "\n번호를 키로 하고 대사만 값으로 적은 JSON 객체를 반환해.")
 
     def ask(keys, *, candidates=None, retry=None):
         nonlocal fallback_now
@@ -947,6 +975,9 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     if key not in clue_keys:
                         continue
                     normalized = clue_key(text)
+                    source = (source_a, source_b)[int(key == str(liar + 1))]
+                    if len(normalized) >= 12 and normalized in clue_key(source):
+                        issues[key] = ("clue_format", "원문을 되풀이하지 말고 실제 상황에서 생기는 결과를 말해.")
                     if normalized in used:
                         repeated = answer_pattern.sub("이 개념", text)
                         issues[key] = ("duplicate", f"‘{repeated}’와 다른 예시나 특징을 골라 설명해.")
@@ -978,13 +1009,13 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         if recovery and len(confirmed) < len(tasks):
             missing_speech = set(clue_keys) - confirmed.keys()
             # Preserve a complete approved script. If speech has to be replaced, use
-            # citations for *all* speakers so the style cannot identify the liar.
+            # the same style for *all* speakers so it cannot identify the liar.
             if fallback_now or attempt or not missing_speech or len(missing_speech) > len(clue_keys) // 2:
                 if missing_speech:
-                    confirmed.update(quotes)
+                    confirmed.update(alternatives)
                 for k in COMPARISON_KEYS:
                     confirmed.setdefault(k, recovery[k])
-                LOGGER.info("[LiarGame] dialogue=%s recovery=source_quotes", request)
+                LOGGER.info("[LiarGame] dialogue=%s recovery=grounded_scenarios", request)
         if len(confirmed) == len(tasks):
             LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
             return [{"speaker": i, "round": 2 if previous else 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
@@ -1055,10 +1086,32 @@ def upload(pdf: UploadFile = File(...), start_page: int | None = None, end_page:
 
 
 def distinct_names(uploaded, topics):
-    names = [{term, *aliases_for(uploaded.pages, term)} for term, _ in topics]
+    names = []
+    for term, _ in topics:
+        # Model-selected headings can start with a number, e.g. "0-1 배낭 (Knapsack)".
+        # They are valid citations even if excluded by the legacy title extractor.
+        base, aliases = term, set()
+        pair = re.fullmatch(r"(.+?)\s*[(（]([^()（）]{2,50})[)）]", term)
+        if pair and bilingual_or_acronym(pair[1], pair[2]):
+            base = pair[1].strip() or term
+            if pair[2].strip():
+                aliases.add(pair[2].strip())
+        names.append({term, base, *aliases, *aliases_for(uploaded.pages, base)})
     if {concept_key(n) for n in names[0]} & {concept_key(n) for n in names[1]}:
         return None
     return names[0] | names[1]
+
+
+def answer_filter(names):
+    # Mask common shorthand and spacing variants without changing topic selection.
+    hidden = set(names)
+    for name in names:
+        core = re.sub(r"^\d+(?:[-–/]\d+)*\s+", "", name)
+        if len(core) >= 2:
+            hidden.add(core)
+    patterns = (term_pattern(name).pattern.replace(r"\s+", r"\s*")
+                for name in sorted(hidden, key=len, reverse=True))
+    return re.compile("|".join(patterns), re.IGNORECASE)
 
 
 def manual_topics(uploaded, r):
@@ -1133,7 +1186,7 @@ def start(r: StartRequest):
         with model_client(config) as client:
             if topics is None:
                 topics, names = gemma_topics(uploaded, config, client)
-            answer_pattern = re.compile("|".join(term_pattern(term).pattern for term in sorted(names, key=len, reverse=True)), re.IGNORECASE)
+            answer_pattern = answer_filter(names)
             common_index = secrets.randbelow(2)
             concept, source_a = topics[common_index]
             liar_concept, source_b = topics[1 - common_index]
