@@ -1,5 +1,6 @@
 """Authenticated single-worker rooms. Only the host can read/upload PDF data."""
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import hashlib
@@ -100,6 +101,25 @@ class TeamRound:
 
 async def generate_extra(g, stop):
     return await run_in_threadpool(game.extra_clues, g, stop)
+
+
+def replay_round(session, previous, extra):
+    """Reuse only approved content, never room membership, progress, votes or rewards."""
+    order = list(range(len(game.NAMES)))
+    secrets.SystemRandom().shuffle(order)
+    if order[previous.liar] == previous.liar:
+        other = (previous.liar + 1 + secrets.randbelow(len(order) - 1)) % len(order)
+        order[previous.liar], order[other] = order[other], order[previous.liar]
+
+    def reseat(lines):
+        return [dict(lines[old], speaker=new) for new, old in enumerate(order)]
+
+    g = game.Round(secrets.token_urlsafe(18), previous.concept, previous.liar_concept,
+                   order.index(previous.liar), reseat(previous.lines), previous.comparison.copy(),
+                   sources=previous.sources, answer_pattern=previous.answer_pattern)
+    session.game = g
+    return dict(round_id=g.id, names=game.NAMES, total_turns=len(g.lines), progress=1, lines=g.lines), (
+        reseat(extra) if extra else None)
 
 
 class TeamRequest(game.RoundRequest):
@@ -237,7 +257,8 @@ def router(transport, verify=None):
         players = [None] * 4
         players[(seat or 7) - 7] = uid
         rooms[sid] = dict(host=uid, members={uid}, players=players, names={uid: nickname}, levels={uid: level}, visits={},
-                          code=code, votes={}, seen={}, team=team, looks={}, chat=[], chat_revision=0, sent={})
+                          code=code, votes={}, seen={}, team=team, looks={}, chat=[], chat_revision=0, sent={},
+                          setup=asyncio.Lock())
         if team and seat is None:
             # Visiting the room without sitting down shouldn't hold a slot for an hour.
             rooms[sid]['reserved'] = time.monotonic() + 120
@@ -277,9 +298,20 @@ def router(transport, verify=None):
             raise HTTPException(410, '방이 만료되었습니다. 자리에 다시 앉아 주세요.')
         if room['host'] != uid:
             raise HTTPException(403, '방장만 자료를 올릴 수 있습니다.')
-        if 'data' in room or room.get('starting'):
-            raise HTTPException(409, '이미 시작한 방입니다. 새 방에서 PDF를 선택하세요.')
         return room
+
+    def matching_documents(uid, key):
+        # Reuse only live rooms owned by this account. No global document store.
+        if key is None:
+            return
+        for sid in reversed(rooms):
+            room = rooms[sid]
+            if room['host'] == uid and room.get('pdf_key') == key and sid in game.SESSIONS:
+                yield room, game.SESSIONS[sid]
+
+    def first_screen(room, sid):
+        return (room.get('auto_round') and room['team_round'].turn == 1
+                and game.get_session(sid).game.progress == 1)
 
     @api.post('/upload')
     async def upload(request: Request, start_page: int | None = None, end_page: int | None = None,
@@ -290,6 +322,15 @@ def router(transport, verify=None):
         size = request.headers.get('content-length', '')
         if not size.isdecimal() or int(size) > game.MAX_UPLOAD + 65536:
             raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
+        async with room['setup'] if room and room['team'] else nullcontext():
+            if session_id is not None:
+                room = host_room(session_id, uid)
+            return await accept_upload(request, start_page, end_page, session_id, model_select, uid, room)
+
+    async def accept_upload(request, start_page, end_page, session_id, model_select, uid, room):
+        reusable = bool(room and room['team'] and model_select)
+        if room and ('data' in room or room.get('starting')) and not (reusable and first_screen(room, session_id)):
+            raise HTTPException(409, '이미 시작한 방입니다. 새 방에서 PDF를 선택하세요.')
         if uploads.locked():
             raise HTTPException(429, '자료 처리 중입니다. 잠시 후 다시 시도하세요.')
         if room:
@@ -297,32 +338,52 @@ def router(transport, verify=None):
             room['uploaded_until'] = 0
         try:
             async with uploads:
-                doc = await read_pdf(request, start_page, end_page, model_select)
-                parsed = game.SESSIONS.pop(doc['session_id'])
+                doc, parsed, key = await read_pdf(request, start_page, end_page, model_select, uid, reusable, room)
                 sid = session_id or new_room(uid, getattr(request.state, 'nickname', '방장'),
                                               getattr(request.state, 'level', 0))
                 room = host_room(sid, uid)
+                if 'data' in room or room.get('starting'):
+                    if key and key == room.get('pdf_key') and first_screen(room, sid):
+                        return room['doc']
+                    raise HTTPException(409, '이미 시작한 방입니다. 새 방에서 PDF를 선택하세요.')
                 game.SESSIONS[sid] = parsed
                 room['uploaded_until'] = time.monotonic() + 12
-                return dict(doc, session_id=sid, code=room['code'])
+                room['pdf_key'] = key
+                room['doc'] = dict(doc, session_id=sid, code=room['code'])
+                return room['doc']
         finally:
             if room:
                 room['uploading'] = False
 
-    async def read_pdf(request, start_page, end_page, model_select):
+    async def read_pdf(request, start_page, end_page, model_select, uid, reusable, room):
+        async def decode(pdf):
+            key = None
+            if reusable:
+                if not pdf.filename.lower().endswith('.pdf'):
+                    raise HTTPException(400, 'PDF 파일이 필요합니다.')
+                await pdf.seek(0)
+                digest = await run_in_threadpool(hashlib.file_digest, pdf.file, 'sha256')
+                key = (digest.digest(), start_page, end_page)
+                if 'data' in room and room.get('pdf_key') != key:
+                    raise HTTPException(409, '이미 시작한 방입니다. 새 방에서 PDF를 선택하세요.')
+                for prior, parsed in matching_documents(uid, key):
+                    # Parsed pages are read-only. Preparing and game belong to this session.
+                    return prior['doc'], game.Session(pages=parsed.pages, first_page=parsed.first_page), key
+            doc = await run_in_threadpool(parse_upload, pdf, start_page, end_page, model_select)
+            return doc, game.SESSIONS.pop(doc['session_id']), key
+
         if request.headers.get('content-type', '').split(';')[0].strip() == 'application/pdf':
             with tempfile.TemporaryFile() as file:
                 async for chunk in request.stream():
                     if file.tell() + len(chunk) > game.MAX_UPLOAD:
                         raise HTTPException(413, '10MB 이하 PDF를 올려 주세요.')
                     file.write(chunk)
-                doc = await run_in_threadpool(parse_upload, UploadFile(file, filename='study.pdf'), start_page, end_page, model_select)
+                return await decode(UploadFile(file, filename='study.pdf'))
         else:
             async with request.form(max_files=1, max_fields=0) as form:
                 if not getattr(form.get('pdf'), 'filename', None):
                     raise HTTPException(400, 'PDF 파일이 필요합니다.')
-                doc = await run_in_threadpool(parse_upload, form['pdf'], start_page, end_page, model_select)
-        return doc
+                return await decode(form['pdf'])
 
     def release_guest(room, uid):
         room['members'].remove(uid)
@@ -409,23 +470,38 @@ def router(transport, verify=None):
     @api.post('/start')
     async def start(r: game.StartRequest, uid=Depends(player)):
         room = access(r, uid, True)
+        async with room['setup'] if room['team'] else nullcontext():
+            return await begin_round(r, uid, access(r, uid, True))
+
+    async def begin_round(r, uid, room):
         room['uploaded_until'] = 0
+        automatic = (room.get('pdf_key') is not None and r.first_concept is None and r.second_concept is None)
+        if automatic and first_screen(room, r.session_id):
+            return dict(room['data'], code=room['code'], **chat_snapshot(room))
         if room.get('uploading') or (room['team'] and 'data' in room):
             raise HTTPException(409, '진행 중인 방입니다.')
         if not enabled():
             raise HTTPException(503, '무료 AI 이용 설정을 확인할 때까지 새 게임 생성이 중단됩니다.')
-        if generation.locked():
-            raise HTTPException(429, '다른 방의 대사를 준비 중입니다. 잠시 후 다시 시도하세요.')
         if r.session_id not in game.SESSIONS:
             raise HTTPException(409, '시작할 PDF를 먼저 선택해 주세요.')
         if 'data' in room and len(room['members']) > 1 and not room['ready'].is_set():
             raise HTTPException(409, '현재 방의 투표를 먼저 마쳐 주세요.')
-        async with generation:
-            if not reserve_generation(uid):
-                raise HTTPException(429, '최근 24시간 동안 방장 또는 서버 전체의 AI 생성 한도에 도달했어요.')
+        prior = next(((old, parsed.game) for old, parsed in matching_documents(uid, room.get('pdf_key'))
+                      if old.get('auto_round') and parsed.game), None) if automatic else None
+        if not prior and generation.locked():
+            raise HTTPException(429, '다른 방의 대사를 준비 중입니다. 잠시 후 다시 시도하세요.')
+        extra = None
+        async with nullcontext() if prior else generation:
             room['starting'] = True
             try:
-                data = await run_in_threadpool(game.start, r)
+                if prior:
+                    old, previous = prior
+                    data, extra = replay_round(game.get_session(r.session_id), previous, old['team_round'].extra_lines)
+                    game.LOGGER.info("[LiarGame] start=ready recovery=repeat_pdf")
+                else:
+                    if not reserve_generation(uid):
+                        raise HTTPException(429, '최근 24시간 동안 방장 또는 서버 전체의 AI 생성 한도에 도달했어요.')
+                    data = await run_in_threadpool(game.start, r)
             finally:
                 room['starting'] = False
             access(r, uid, True)
@@ -436,7 +512,8 @@ def router(transport, verify=None):
                 prune_waiting(room)
             room.update(data=data, votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
             if room['team']:
-                room['team_round'] = TeamRound()
+                room['auto_round'] = automatic
+                room['team_round'] = TeamRound(extra_lines=extra)
                 data['turn'] = 1
                 return dict(data, code=room['code'], **chat_snapshot(room))
             room.update(chat=[], chat_revision=0, sent={})
@@ -526,7 +603,9 @@ def router(transport, verify=None):
         if g.progress == 7 and team.deadline is None:
             team.deadline = time.monotonic() + VOTING_SECONDS
             asyncio.get_running_loop().call_later(VOTING_SECONDS, team.check_timeout)
-            if team.turn == 1:
+            if team.turn == 1 and team.extra_lines:
+                team.extra = 'ready'
+            elif team.turn == 1:
                 team.extra = 'loading'
                 team.task = asyncio.create_task(prefetch(room, g, team))
         return team.snapshot(room, uid, g, r.turn)
