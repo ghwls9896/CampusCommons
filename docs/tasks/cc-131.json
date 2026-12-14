@@ -1,0 +1,22 @@
+{
+  "id": "cc-131",
+  "title": "[웹캠] 공부 중 표시와 이번 공부·오늘 누적 타이머 동기화",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-131-study-live-clock",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/131",
+  "scope": [
+    "Assets/Webcam/Runtime/",
+    "Assets/Webcam/Editor/",
+    "docs/study/RECORDS.md",
+    "Tools/study/StudyTests.cs",
+    "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#120"
+  ],
+  "validation": [
+    "공부 판정 직후 타이머, 비공부·창 전환·공백·종료 시 과집계 회귀 검사",
+    "Unity 6000.4.5f1 기록·좌석 Play Mode 및 macOS 실행 확인"
+  ]
+}

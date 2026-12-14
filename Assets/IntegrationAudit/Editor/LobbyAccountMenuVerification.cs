@@ -251,45 +251,53 @@ public static class LobbyAccountMenuVerification
             Check(Apply(unreadable.Replace("camera_unreadable", notice.Item1), captured + 1)
                 && Status() == notice.Item2, "Unexpected screen status for " + notice.Item1);
         }
+        string early = reading.Replace("\"ok\":", "\"provisional\":true,\"ok\":");
+        Check(Apply(early, captured + 1.25) && Status() == "공부 확인 중" && records.SessionMilliseconds == 0,
+            "Early preview should not promise a running timer");
         Check(Apply(reading, captured + 1.5) && Status() == "공부중" && records.SessionMilliseconds == 0,
             "First confident webcam result should be visible before study time confirmation");
-        for (int i = 2; i < 7; i++) Check(Apply(reading, captured + i), "Valid frame after observation gap was lost");
-        Check(records.SessionMilliseconds > 0 && records.TodayMilliseconds > 65000,
-            "The session and daily timers should include classified study time");
+        long baseline = records.TodayMilliseconds;
+        for (int i = 4; i <= 12; i++)
+        {
+            Check(Apply(reading, captured + .5 * i), "Valid frame after observation gap was lost");
+            long elapsed = (i - 3) * 500L;
+            Check(records.SessionMilliseconds == elapsed && records.TodayMilliseconds == baseline + elapsed,
+                "Both timers must advance together on each observation at " + elapsed + "ms");
+        }
         long beforeSwitch = records.SessionMilliseconds;
         study.SendMessage("OnApplicationFocus", false);
-        Check(Status() == "공부중" && study.Status == Status(), "Focus loss hid the last label");
+        Check(Status() == "새 화면 분석 중" && study.Status == Status(), "Focus loss kept a stale decision");
         Check(Apply(unreadable.Replace("camera_unreadable", "screen_analyzing"), captured + 7)
-            && Status() == "공부중" && records.SessionMilliseconds == beforeSwitch, "Waiting window counted or flickered");
+            && Status() == "새 화면 분석 중" && records.SessionMilliseconds == beforeSwitch, "Waiting window counted or flickered");
         string external = reading.Replace("\"ok\":", "\"window_revision\":2,\"ok\":");
-        Check(Apply(external, captured + 8) && Status() == "공부중" && records.SessionMilliseconds == beforeSwitch,
-            "Provisional external window frame replaced the last label");
+        Check(Apply(external, captured + 8) && !session.HasDecision && records.SessionMilliseconds == beforeSwitch,
+            "Uncorroborated window frame started the clock");
         string nextWindow = external.Replace("studying", "other").Replace("revision\":2", "revision\":3")
             .Replace("\"ok\":", "\"screen\":\"other\",\"ok\":");
         Check(Apply(nextWindow, captured + 9) && Status() == "다른활동중" && records.SessionMilliseconds == beforeSwitch,
             "A second external window must publish its own result and exclude the pending interval");
         var peek = typeof(LobbyStudyWebcam).GetMethod("ApplyWindowPreview", Private);
-        void Preview(int revision, string evidence) => peek.Invoke(study, new object[] { revision, evidence, session.Epoch });
+        void Preview(int revision, string evidence) => peek.Invoke(study, new object[] { revision, evidence, false, session.Epoch });
         Check(Apply(nextWindow.Replace("\"ok\":", "\"screen_engaged\":true,\"ok\":"), captured + 9.1), "External webcam sample missing");
         Preview(4, "study");
-        Check(Status() == "공부중" && records.SessionMilliseconds == beforeSwitch && records.Tracker.WaitingForWindowDecision,
-            "New paper preview must switch immediately without starting time");
+        Check(Status() == "공부 확인 중" && records.SessionMilliseconds == beforeSwitch && records.Tracker.WaitingForWindowDecision,
+            "Paper preview must wait for a paired camera result");
         Preview(3, "other");
-        Check(Apply(nextWindow, captured + 9.2) && Status() == "공부중", "Late video evidence replaced the paper");
+        Check(Apply(nextWindow, captured + 9.2) && Status() == "공부 확인 중", "Late video evidence replaced the paper");
         Preview(5, "other");
         Check(Status() == "다른활동중" && records.SessionMilliseconds == beforeSwitch, "Video did not switch promptly");
         string pending = unreadable.Replace("camera_unreadable", "screen_ambiguous")
             .Replace("\"ok\":", "\"window_revision\":5,\"ok\":");
         Check(Apply(pending, captured + 9.4) && Status() == "다른활동중", "Transient screen status obscured the activity");
         study.SendMessage("OnApplicationFocus", true);
-        Check(Status() == "다른활동중", "Returning to Unity replaced the last confirmed label");
+        Check(Status() == "웹캠 분석 중" && !session.HasDecision, "Returning to Unity retained a stale label");
         string focusedFrame = reading.Replace("\"ok\":", "\"window_revision\":6,\"ok\":");
         double next = captured + 10;
         foreach (var activity in new[] { "drowsy", "phone", "away" })
         {
-            if (activity == "drowsy")
-                Check(Apply(focusedFrame.Replace("studying", activity), next++) && Status() != "자는중",
-                    "A single resting frame must not confirm sleep");
+            if (activity == "drowsy" || activity == "phone")
+                Check(Apply(focusedFrame.Replace("studying", activity), next++) && Status() != StudySession.LabelFor(activity),
+                    "A single ambiguous frame must not confirm " + activity);
             Check(Apply(focusedFrame.Replace("studying", activity), next++)
                 && Status() == StudySession.LabelFor(activity), "Confirmed observation was delayed for " + activity);
         }
