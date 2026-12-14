@@ -727,7 +727,7 @@ def dialogue_model_call(config, prompt, keys, *, review, retry, timeout, client=
         "required": list(keys),
         "additionalProperties": False,
     }
-    speaking = all(key.isdigit() for key in keys)
+    speaking = any(key.isdigit() for key in keys) and "difference" not in keys
     return llm_json(
         config, prompt, schema=schema, temperature=0 if review else (0.55 if speaking else 0.2),
         max_tokens=128 if review else max(180, len(keys) * 78),
@@ -794,7 +794,7 @@ def clue_key(text):
 
 
 def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, answer_pattern, *,
-                     previous=(), stop=None, client=None):
+                     previous=(), stop=None, client=None, auto_selected=False):
     clue_keys = tuple(str(number) for number in range(1, len(NAMES) + 1))
     tasks = {
         key: f"{'B' if index == liar else 'A'}에 배정된 개념의 사실을 말해. {PERSONAS[index]}"
@@ -838,6 +838,18 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
     isolated = config[2] == "gemma-4-E4B-it"
     first_gemma_turn = isolated and not previous
+    fast_start = first_gemma_turn and auto_selected
+    if fast_start:
+        tasks["difference"] = "앞쪽은 A, 뒤쪽은 B야. 양쪽 모두 근거에 맞고 서로 다른 특징이 드러나는지 확인해."
+    minority = str(liar + 1)
+    rejected = set()
+
+    def ready(verified):
+        LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
+        return [{"speaker": i, "round": 2 if previous else 1, "text": verified[key]} for i, key in enumerate(clue_keys)], {
+            key: verified[key] for key in COMPARISON_KEYS if not previous
+        }
+
     recovery = None
     if first_gemma_turn:
         recovery = source_hints.recover((concept, liar_concept), (source_a, source_b), liar, answer_pattern)
@@ -845,30 +857,44 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             alternatives = {k: recovery[k] for k in clue_keys}
             if find_clue_issues(alternatives, answer_pattern) or len({clue_key(t) for t in alternatives.values()}) != 6:
                 recovery = None
-    # An auto-selected pair has already paid the cold-start cost. Only limit the remaining
-    # warm calls when a complete, checked, source-only turn can be served instead.
-    budget = CITED_DIALOGUE_SECONDS if recovery else DIALOGUE_BUDGET_SECONDS
+            elif fast_start:
+                # The selection request already authenticated and cited both passages.
+                LOGGER.info("[LiarGame] dialogue=%s recovery=cited_start", request)
+                return ready(recovery)
+    # The selection request has already started the model. Bound the remaining
+    # warm requests without cutting the initial cold start or extra turn short.
+    budget = CITED_DIALOGUE_SECONDS if fast_start or recovery else DIALOGUE_BUDGET_SECONDS
     fallback_now = False
 
     def draft_groups(keys):
         if not isolated:
             return [keys] if keys else []
         # Keep each role isolated on retries too. Do not serialize one request per NPC.
-        minority = str(liar + 1)
         groups = [[k for k in keys if k in clue_keys and k != minority],
                   [k for k in keys if k == minority],
                   [k for k in keys if k not in clue_keys]]
+        if fast_start:
+            # The single GPU serializes requests. Get one spare factual line in each
+            # role's existing batch and check both side by side in the same review.
+            for side, fact in enumerate(COMPARISON_KEYS[:2]):
+                if fact in keys:
+                    groups[side].append(fact)
+            groups[2] = ['difference'] if 'difference' in keys and 'difference' in feedback else []
         return [group for group in groups if group]
 
     def speaker_prompt(keys, retry):
-        side = int(keys[0] == str(liar + 1))
+        side = int(keys[0] in (minority, 'liar_explanation'))
         reference = re.sub(r"\(PDF \d+쪽\)|[□■▪•�☐◦◆]", " ", draft_sources[side])
         angles = ("내가 제일 먼저 할 선택", "살짝 아쉬운 순간", "순서를 바꾸면 생길 일",
                   "익숙한 물건에 빗댄 장면", "꼭 지켜야 해서 불편한 점", "결과를 보고 드는 생각")
         roles = []
         for key in keys:
+            if key in COMPARISON_KEYS:
+                roles.append("fact: 핵심 특징 하나를 이름 없이 15~35자 반말 한 문장으로 말해. "
+                             "비유 없이 실제 작동 방식이나 결과를 설명해.")
+                continue
             index = int(key) - 1
-            angle = table_clues.get(key, angles[index])
+            angle = table_clues.get(key, "" if fast_start else angles[index])
             detail = retry.get(key, "")
             if isinstance(detail, tuple):
                 detail = f"{detail[0]} 원래 뜻을 유지해: {detail[1]}"
@@ -884,6 +910,12 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                       if k in confirmed and (k == str(liar + 1)) == bool(side)]
             if spoken:
                 reference += "\n이미 나온 단서와 다른 각도를 골라. " + json.dumps(spoken, ensure_ascii=False)
+        if fast_start:
+            return (f"[자료]\n{reference}\n[작성할 키]\n" + "\n".join(roles) +
+                    "\n같은 개념을 아는 친구들이 하는 게임이야. 각자 자료에서 확인되는 서로 다른 특징이나 "
+                    "사례를 자연스러운 한국어 반말 한 문장으로 15~35자 안에 말해. 방향과 조건을 지켜. "
+                    "자료와 안 맞는 초점은 버리고 확실한 사실을 말해. 비유는 근거가 분명할 때만 써. "
+                    "개념 이름, 번역, 이 개념, 인용, 수식, 역할, 질문, 말머리 없이 요청한 키와 대사만 JSON으로 줘.")
         return (f"[자료]\n{reference}\n[번호별 말투와 초점]\n" + "\n".join(roles)
                 + "\n" + SPEECH_RULES + "\n초점이 근거에 안 맞으면 다른 각도를 골라. "
                   "예시 말투만 참고하고 예시의 사실과 표현은 복사하지 마. "
@@ -903,11 +935,13 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             fallback_now = bool(recovery)
             report(stage, "deadline", keys)
             return None
-        if isolated and not review and keys[0] in clue_keys:
+        fact = next((k for k in keys if k in COMPARISON_KEYS[:2]), None) if fast_start and not review else None
+        if isolated and not review and (keys[0] in clue_keys or fact):
             prompt = speaker_prompt(keys, retry)
         else:
             prompt = dialogue_prompt(
-                keys, tasks, sources if review else draft_sources, candidates=candidates, feedback=retry
+                keys, COMPARISON_TASKS if fast_start and not review else tasks,
+                sources if review else draft_sources, candidates=candidates, feedback=retry
             )
         if previous and review:
             prior = {str(line['speaker'] + 1): line['text'] for line in previous}
@@ -921,10 +955,14 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                        "\n앞선 문장을 반복하지 말고 같은 자료 속 다른 특징, 조건이나 예시를 한 문장으로 말해.")
         before = perf_counter()
         try:
+            # Keep the name of the role out of the speaker's output schema too.
+            wire_keys = ['fact' if k == fact else k for k in keys] if fact else keys
             reply = dialogue_model_call(
-                config, prompt, keys, review=review, retry=bool(retry), client=client,
+                config, prompt, wire_keys, review=review, retry=bool(retry), client=client,
                 timeout=min(remaining, 35 if review else (110 if isolated else 60))
             )
+            if fact:
+                reply[fact] = reply.pop('fact', None)
         except ModelResponseError as error:
             report(stage, error.reason, keys)
             return None
@@ -963,6 +1001,11 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     else:
                         pending_review[key] = text
 
+        if fast_start and 'difference' not in confirmed and 'difference' not in pending_review:
+            facts = confirmed | pending_review
+            if all(k in facts for k in COMPARISON_KEYS[:2]) and 'difference' not in feedback:
+                a, b = (facts[k] for k in COMPARISON_KEYS[:2])
+                pending_review['difference'] = f"다섯 명  ·  {a}\n한 명  ·  {b}"
         if pending_review:
             issues = find_clue_issues(
                 {key: text for key, text in pending_review.items() if key in clue_keys},
@@ -995,6 +1038,7 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                         continue
                     del pending_review[key]
                     if not approved:
+                        rejected.add(clue_key(text))
                         report("review", "comparison_validation" if key in COMPARISON_KEYS else "accuracy", [key])
                         feedback[key] = "이전 문장을 사용하지 마. 배정된 PDF 근거에서 직접 뒷받침하는 사실만 골라."
                     elif key in issues:
@@ -1006,6 +1050,21 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     else:
                         confirmed[key] = text
 
+        if fast_start and not all(k in confirmed for k in COMPARISON_KEYS[:2]):
+            # A rejected or malformed constituent invalidates the joined text
+            # even if the model returned true for the comparison as a whole.
+            for bucket in (confirmed, pending_review, feedback):
+                bucket.pop('difference', None)
+        if fast_start and all(k in confirmed for k in COMPARISON_KEYS) and len(confirmed) < len(tasks):
+            replacements = source_hints.reviewed_hints(
+                confirmed, clue_keys, minority, (source_a, source_b), answer_pattern, rejected, clue_key, clue_issue,
+            )
+            if replacements:
+                repaired = confirmed | replacements
+                script = {k: repaired[k] for k in clue_keys}
+                if not find_clue_issues(script, answer_pattern) and len({clue_key(t) for t in script.values()}) == 6:
+                    LOGGER.info("[LiarGame] dialogue=%s recovery=reviewed_facts count=%d", request, len(replacements))
+                    return ready(repaired)
         if recovery and len(confirmed) < len(tasks):
             missing_speech = set(clue_keys) - confirmed.keys()
             # Preserve a complete approved script. If speech has to be replaced, use
@@ -1017,14 +1076,11 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     confirmed.setdefault(k, recovery[k])
                 LOGGER.info("[LiarGame] dialogue=%s recovery=grounded_scenarios", request)
         if len(confirmed) == len(tasks):
-            LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
-            return [{"speaker": i, "round": 2 if previous else 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
-                key: confirmed[key] for key in COMPARISON_KEYS if not previous
-            }
+            return ready(confirmed)
 
     unconfirmed = [key for key in tasks if key not in confirmed]
     report("round", "validation_exhausted", unconfirmed)
-    raise HTTPException(502, "두 개념을 구분할 단서가 부족해요. 정의나 예시가 있는 페이지를 더 포함해 주세요.")
+    raise HTTPException(502, "NPC 발언과 해설을 확인하지 못했어요. 같은 PDF로 다시 시작해 주세요.")
 
 
 
@@ -1183,21 +1239,25 @@ def start(r: StartRequest):
         uploaded.preparing = True
 
     try:
+        started = perf_counter()
         with model_client(config) as client:
             if topics is None:
                 topics, names = gemma_topics(uploaded, config, client)
+            selection_time = perf_counter() - started
             answer_pattern = answer_filter(names)
             common_index = secrets.randbelow(2)
             concept, source_a = topics[common_index]
             liar_concept, source_b = topics[1 - common_index]
             liar = secrets.randbelow(len(NAMES))
             lines, comparison = prepare_dialogue(
-                config, concept, liar_concept, source_a, source_b, liar, answer_pattern, client=client
+                config, concept, liar_concept, source_a, source_b, liar, answer_pattern, client=client,
+                auto_selected=r.first_concept is None,
             )
         game = Round(secrets.token_urlsafe(18), concept, liar_concept, liar, lines, comparison,
                      sources=(source_a, source_b), answer_pattern=answer_pattern)
         with uploaded.lock:
             uploaded.game = game
+        LOGGER.info("[LiarGame] start=ready selection=%.2fs total=%.2fs", selection_time, perf_counter() - started)
     except (OSError, KeyError, TypeError, IndexError) as exc:
         LOGGER.warning("[LiarGame] model request failed type=%s status=%s", type(exc).__name__, getattr(exc, 'code', '-'))
         raise HTTPException(502, '발언 생성 서버의 응답이 늦어졌어요. 잠시 후 다시 시도해 주세요.') from exc

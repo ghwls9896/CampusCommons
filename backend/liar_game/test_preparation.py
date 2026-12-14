@@ -193,7 +193,7 @@ def test_warm_model_timeout_uses_citations_immediately_but_never_masks_an_auth_e
             game.prepare_dialogue(GEMMA, 'Stack', 'Queue', a, b, 2, TERMS)
 
 
-def test_real_selection_then_reject_all_responses_recovers_without_leaking_the_answer(monkeypatch):
+def test_cited_selection_starts_without_more_requests_or_leaking_the_answer(monkeypatch):
     sid = 'synthetic-cc126'
     monkeypatch.setitem(game.SESSIONS, sid, game.Session(pages=[
         'Stack: A Stack removes the last item added first. A Stack is useful for undo operations.\n'
@@ -201,9 +201,10 @@ def test_real_selection_then_reject_all_responses_recovers_without_leaking_the_a
     monkeypatch.setenv('LIAR_LLM_MODEL', 'gemma-4-E4B-it')
     monkeypatch.setenv('LIAR_LLM_API_URL', 'mock')
     selection = {'a': {'term': 'Stack', 'passage': 'S1'}, 'b': {'term': 'Queue', 'passage': 'S1'}}
-    with patch.object(game, 'llm_json', return_value=selection), \
-         patch.object(game, 'dialogue_model_call', side_effect=rejected_review):
+    with patch.object(game, 'llm_json', return_value=selection) as model, \
+         patch.object(game, 'dialogue_model_call', side_effect=AssertionError('a complete cited turn is ready')):
         response = game.start(game.StartRequest(session_id=sid))
+    assert model.call_count == 1
     assert not {'result', 'liar', 'concept', 'comparison'}.intersection(response)
     assert len(response['lines']) == 6 and all(not TERMS.search(line['text']) for line in response['lines'])
 
