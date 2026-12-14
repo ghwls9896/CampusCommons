@@ -66,10 +66,11 @@ namespace CampusCommons.Multiplayer
                             "Lobby population must stay at upper left without overlapping the library title.");
                     }
                     CheckRoster(avatars, player);
+                    CheckStudyNameplates(avatars);
                     CheckQuizRoom(avatars, player);
                 }
                 finally { avatars.Clear(); }
-                Debug.Log("PASS lobby/quiz avatar visibility, names, chair pose, shop effects, room changes and departure");
+                Debug.Log("PASS lobby/quiz avatar visibility, names, five study states, chair pose, shop effects, room changes and departure");
                 Finish(0);
             }
             catch (Exception ex)
@@ -145,6 +146,63 @@ namespace CampusCommons.Multiplayer
             Require(!avatar.gameObject.activeSelf, "Departed avatar remained visible.");
         }
 
+        static void CheckStudyNameplates(LobbyAvatars avatars)
+        {
+            var occupied = new List<Rect> { new Rect(500, 200, 180, 42) };
+            var adjacent = AccountView.FitStudyBadge(new Rect(350, 200, 170, 42), 1280, occupied);
+            Require(!adjacent.Overlaps(occupied[0]) && adjacent.y == 200 && adjacent.Contains(new Vector2(435, 220)),
+                "Neighboring study badges must stay readable and aligned with their own heads.");
+            var stacked = AccountView.FitStudyBadge(new Rect(515, 202, 180, 42), 1280, occupied);
+            Require(stacked.yMax < occupied[0].yMin, "A distant study badge covered a nearby one.");
+            var edge = AccountView.FitStudyBadge(new Rect(1180, -14, 180, 42), 1280, occupied);
+            Require(edge.xMax <= 1280 && edge.yMin >= 0, "Study badge clipped at screen edge.");
+
+            var desks = Array.FindAll(Object.FindObjectsByType<Seat>(FindObjectsSortMode.None),
+                seat => seat.GetComponentInParent<StudySeatGroup>());
+            Require(desks.Length >= 2, "Need two study seats in the library.");
+            LobbyPeer AtDesk(int index, string activity)
+            {
+                var p = desks[index].transform.position - Vector3.up * .72f;
+                return new LobbyPeer { id = "peer" + index, nickname = "친구" + index, level = index + 1,
+                    pose = new LobbyMove { x = p.x, y = p.y, z = p.z, motion = "idle" }, study_activity = activity };
+            }
+            var first = AtDesk(0, "studying");
+            var second = AtDesk(1, "drowsy");
+            var camera = new GameObject("Study nameplate test camera").AddComponent<Camera>();
+            try
+            {
+                var centre = (desks[0].transform.position + desks[1].transform.position) / 2;
+                camera.transform.position = centre + new Vector3(0, 1, -30);
+                var seen = new Dictionary<string, string>();
+                void Check(string expected)
+                {
+                    seen.Clear();
+                    avatars.Apply("self", new[] { first, second });
+                    avatars.DrawVisibleNameplates(camera, (point, name, level, activity) => seen.Add(name, activity));
+                    Require(seen.Count == 2 && seen[first.nickname] == expected && seen[second.nickname] == "drowsy",
+                        "Missing or stale study nameplate for " + (expected ?? "no activity"));
+                }
+                // First snapshot after joining a lobby where both peers are already seated.
+                foreach (var state in new[] { "studying", "phone", "other", "away", "drowsy" })
+                {
+                    first.study_activity = state;
+                    Check(state);
+                }
+                first.study_activity = null;
+                Check(null);
+                first.study_activity = "unknown";
+                Check(null);
+                first.study_activity = "studying";
+                Check("studying");
+                first.pose.x += .5f; // Stood up before the last activity field was cleared.
+                Check(null);
+                avatars.Apply("self", Array.Empty<LobbyPeer>());
+                avatars.DrawVisibleNameplates(camera, (point, name, level, activity) =>
+                    Require(false, "Study nameplate survived departure."));
+            }
+            finally { Object.Destroy(camera.gameObject); }
+        }
+
         static void CheckQuizRoom(LobbyAvatars avatars, Player player)
         {
             var portal = Array.Find(Object.FindObjectsByType<Portal>(FindObjectsSortMode.None),
@@ -186,7 +244,11 @@ namespace CampusCommons.Multiplayer
             {
                 camera.transform.position = remote.position + new Vector3(0, 1.3f, -4);
                 var names = new List<string>();
-                avatars.DrawVisibleNameplates(camera, (point, name, level) => names.Add(name));
+                avatars.DrawVisibleNameplates(camera, (point, name, level, activity) =>
+                {
+                    Require(activity == null, "Library study status leaked into the quiz room.");
+                    names.Add(name);
+                });
                 Require(names.Count == 1 && names[0] == quizPeer.nickname,
                     "Only the quiz participant's nameplate should be projected.");
             }
@@ -328,7 +390,11 @@ namespace CampusCommons.Multiplayer
                 camera.transform.position = new Vector3(0, 1.8f, -14);
                 camera.transform.rotation = Quaternion.identity;
                 var observed = new Dictionary<string, int>();
-                Action<Vector2, string, int> collect = (point, nickname, level) => observed.Add(nickname, level);
+                Action<Vector2, string, int, string> collect = (point, nickname, level, activity) =>
+                {
+                    Require(activity == null, "A standing player has a study status.");
+                    observed.Add(nickname, level);
+                };
                 var peers = new[] { other, second };
                 avatars.Apply(self, peers);
                 avatars.DrawVisibleNameplates(camera, collect);

@@ -145,14 +145,14 @@ namespace CampusCommons.Multiplayer
             foreach (var remote in remotes.Values) remote.Animate(blend);
         }
 
-        public void DrawVisibleNameplates(Camera camera, System.Action<Vector2, string, int> draw)
+        public void DrawVisibleNameplates(Camera camera, System.Action<Vector2, string, int, string> draw)
         {
             if (!camera || !camera.isActiveAndEnabled) return;
             foreach (var remote in remotes.Values)
             {
                 var p = camera.WorldToScreenPoint(remote.NameAnchor);
                 if (p.z > camera.nearClipPlane && p.x >= 0 && p.x <= Screen.width && p.y >= 0 && p.y <= Screen.height)
-                    draw(new Vector2(p.x, Screen.height - p.y), remote.Nickname, remote.Level);
+                    draw(new Vector2(p.x, Screen.height - p.y), remote.Nickname, remote.Level, remote.StudyActivity);
             }
         }
 
@@ -186,6 +186,8 @@ namespace CampusCommons.Multiplayer
             Transform head;
             public string Nickname { get; private set; }
             public int Level { get; private set; }
+            // Use the same validated seat and activity as the remote pose and study props.
+            public string StudyActivity => study.Activity;
             internal Transform VisualRoot => root;
             internal bool MatchesSeat(Vector3 seat, string nickname) =>
                 Nickname == nickname && (target + Vector3.up * .72f - seat).sqrMagnitude < .09f;

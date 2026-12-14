@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using CampusCommons.GrandLibrary;
 using CampusCommons.Multiplayer;
@@ -17,7 +18,9 @@ namespace CampusCommons.Account
   AccountGate.Screen last;
   string email = "", password = "", confirm = "", code = "", nicknameEdit = "";
   GUIStyle heading, label, field, button, notice, panel;
-  GUIStyle nameplateName, nameplateLevel, myButton;
+  GUIStyle nameplateName, nameplateLevel, studyBadge, myButton;
+  readonly GUIContent studyBadgeText = new GUIContent();
+  readonly List<Rect> studyBadges = new List<Rect>(8);
   Player localPlayer;
   LibraryLobby libraryLobby;
   LiarGame.LiarGameMafiaRoom liarRoom;
@@ -43,6 +46,7 @@ namespace CampusCommons.Account
     clipping = TextClipping.Overflow, normal = { textColor = Color.white }
    };
    nameplateLevel = new GUIStyle(nameplateName) { fontSize = 15 };
+   studyBadge = new GUIStyle(nameplateName);
    myButton = new GUIStyle(button) { fontStyle = FontStyle.Bold, fontSize = 17, fixedHeight = 0 };
   }
 
@@ -217,7 +221,8 @@ namespace CampusCommons.Account
     var study = LobbyStudyWebcam.Instance;
     DrawPlayerNameplate(point, profile.nickname, profile.level, study ? study.StatusFor(localPlayer) : null);
    }
-   if (!roomLabels && libraryLobby) libraryLobby.DrawVisibleNameplates(DrawRemoteNameplate);
+   studyBadges.Clear();
+   if (!roomLabels && libraryLobby) libraryLobby.DrawVisibleNameplates(DrawLobbyNameplate);
    GUI.color = tint;
    GUI.contentColor = contentTint;
   }
@@ -227,12 +232,80 @@ namespace CampusCommons.Account
    DrawPlayerNameplate(point, nickname, level);
   }
 
-  void DrawPlayerNameplate(Vector2 point, string nickname, int level, string studyStatus = null)
+  void DrawLobbyNameplate(Vector2 point, string nickname, int level, string activity)
+  {
+   string status = StudySession.LabelFor(activity);
+   if (status == null)
+   {
+    DrawPlayerNameplate(point, nickname, level);
+    return;
+   }
+
+   int fontSize = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 36f), 24, 42);
+   if (studyBadge.fontSize != fontSize) studyBadge.fontSize = fontSize;
+   studyBadgeText.text = status;
+   var size = studyBadge.CalcSize(studyBadgeText);
+   float pad = Mathf.Ceil(fontSize * .55f);
+   float dot = Mathf.Round(fontSize * .38f);
+   float gap = Mathf.Round(fontSize * .32f);
+   float width = Mathf.Ceil(size.x) + pad * 2 + dot + gap;
+   float height = Mathf.Ceil(Mathf.Max(size.y, studyBadge.lineHeight)) + 6;
+   // Keep all three lines together when the camera puts a head near the top edge.
+   float lines = Mathf.Ceil(nameplateName.lineHeight) + 4;
+   if (level >= 1 && level <= 15) lines += Mathf.Ceil(nameplateLevel.lineHeight) + 4;
+   point.y = Mathf.Max(point.y, lines + height + 8);
+   float top = DrawPlayerNameplate(point, nickname, level);
+   var bounds = FitStudyBadge(new Rect(Mathf.Round(point.x - width / 2), Mathf.Round(top - height - 4),
+                                      width, height), Screen.width, studyBadges);
+   studyBadges.Add(bounds);
+   float x = bounds.x, y = bounds.y;
+   var accent = activity switch
+   {
+    "studying" => new Color(.38f, .96f, .73f),
+    "drowsy" => new Color(.78f, .67f, 1f),
+    "phone" => new Color(1f, .69f, .42f),
+    "other" => new Color(.47f, .81f, 1f),
+    _ => new Color(.81f, .83f, .87f)
+   };
+   Rounded(x, y, width, height, accent, height / 2);
+   Rounded(x + 1, y + 1, width - 2, height - 2, Ink, height / 2 - 1);
+   Rounded(x + pad, y + (height - dot) / 2, dot, dot, accent, dot / 2);
+   var text = new Rect(x + dot + gap, y, width - dot - gap, height);
+   studyBadge.Draw(text, studyBadgeText, false, false, false, false);
+  }
+
+  internal static Rect FitStudyBadge(Rect badge, float screenWidth, List<Rect> placed)
+  {
+   const float margin = 4;
+   badge.x = Mathf.Clamp(badge.x, margin, screenWidth - badge.width - margin);
+   badge.y = Mathf.Max(margin, badge.y);
+   // A small sideways shift keeps adjacent desks on one line. Stack deeper rows above.
+   float startX = badge.x;
+   for (int i = 0; i < placed.Count; i++)
+   {
+    var other = placed[i];
+    if (!badge.Overlaps(other)) continue;
+    float side = badge.center.x < other.center.x ? other.xMin - badge.width - margin : other.xMax + margin;
+    if (side >= margin && side + badge.width <= screenWidth - margin && Mathf.Abs(side - startX) <= badge.width / 3)
+    {
+     var shifted = new Rect(side, badge.y, badge.width, badge.height);
+     bool clear = true;
+     foreach (var taken in placed) if (shifted.Overlaps(taken)) { clear = false; break; }
+     if (clear) return shifted;
+    }
+    badge.y = Mathf.Max(margin, other.yMin - badge.height - margin);
+    if (badge.y == margin) break;
+    i = -1; // Check the new, strictly higher row against earlier badges too.
+   }
+   return badge;
+  }
+
+  float DrawPlayerNameplate(Vector2 point, string nickname, int level, string studyStatus = null)
   {
    float bottom = DrawNameplateLine(nickname, nameplateName, point.x, point.y);
    // Older lobby servers send only the nickname.
    if (level >= 1 && level <= 15) bottom = DrawNameplateLine($"Lv.{level}", nameplateLevel, point.x, bottom);
-   if (studyStatus != null) DrawNameplateLine(studyStatus, nameplateLevel, point.x, bottom);
+   return studyStatus == null ? bottom : DrawNameplateLine(studyStatus, nameplateLevel, point.x, bottom);
   }
 
   static float DrawNameplateLine(string value, GUIStyle style, float center, float bottom)
