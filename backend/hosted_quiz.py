@@ -2,6 +2,7 @@
 import asyncio
 import os
 import time
+from contextlib import asynccontextmanager
 
 import httpx
 
@@ -66,6 +67,8 @@ class HostedQuiz:
             'model_unavailable': '퀴즈 서버에 설정된 모델을 사용할 수 없습니다.',
             'server_configuration': '퀴즈 서버의 출제 설정을 확인해 주세요.',
         }
+        if response.status_code == 408 and path == '/v1/escape/quizzes' and code in (None, 'upload_timeout'):
+            raise QuizError('generation_timeout', '출제 서버 전송 시간이 초과됐습니다.', 504)
         if isinstance(code, str) and code in messages:
             raise QuizError(code, messages[code], response.status_code)
         if code is None and response.status_code in (502, 503, 504):
@@ -97,6 +100,34 @@ class HostedQuiz:
         payload = {'answers': [answer.model_dump() for answer in answers]}
         response = await self._post(client, '/v1/quizzes/grade', json=payload, timeout=120)
         return validate_grades(response, answers)
+
+
+class QuizConnections(httpx.AsyncBaseTransport):
+    """Borrow only sockets. Each operation owns its client, headers and cookies."""
+    pool = None
+
+    @asynccontextmanager
+    async def lifespan(self):
+        limits = httpx.Limits(max_connections=8, max_keepalive_connections=8, keepalive_expiry=45)
+        async with httpx.AsyncHTTPTransport(limits=limits, retries=0) as transport:
+            self.pool = transport
+            try:
+                yield
+            finally:
+                self.pool = None
+
+    def client(self):
+        # Calls without ASGI startup still own their connections.
+        if self.pool is None:
+            return httpx.AsyncClient()
+        return httpx.AsyncClient(transport=self, follow_redirects=False)
+
+    async def handle_async_request(self, request):
+        return await self.pool.handle_async_request(request)
+
+    async def aclose(self):
+        # Only the application's lifespan closes the underlying transport.
+        pass
 
 
 class OregonQuiz(HostedQuiz):
