@@ -1,18 +1,18 @@
 {
   "id": "cc-130",
-  "title": "[라이어룸] PDF 인용 조각 대신 개념을 살린 구어체 NPC 단서",
+  "title": "[라이어룸] 발언 일부가 검증에 실패해도 첫 턴을 빠르게 준비",
   "owner": "HIGHCHOI",
-  "branch": "codex/cc-130-liar-natural-hints",
+  "branch": "codex/cc-130-liar-recovery",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/130",
   "scope": [
     "backend/liar_game/"
   ],
   "shared_files": [],
   "depends_on": [
-    "#127"
+    "#132"
   ],
   "validation": [
-    "0-1 배낭과 통 채우기, 일반 강의자료, 풀이표에 대한 화자별 발언 및 노출 방지 검사",
-    "거절·시간 초과·정상 경로, 역할 분리·방 동기화 및 백엔드 회귀 검사"
+    "발언 1개·4개가 반려된 운영 사례를 모의 재현하고 첫 턴 호출 수와 여섯 좌석의 역할·정답 비노출 확인",
+    "근거·검증 실패, 사용 한도, 추가 턴, 준비 중 채팅 및 퀴즈룸을 포함한 백엔드 회귀 검사"
   ]
 }
