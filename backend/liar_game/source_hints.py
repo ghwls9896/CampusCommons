@@ -169,3 +169,63 @@ def recover(terms, sources, liar, answer_pattern):
         return None
     return {**clues, 'common_explanation': common.summary, 'liar_explanation': minority.summary,
             'difference': f"다섯 명은 {common.summary}에, 한 명은 {minority.summary}에 초점을 뒀어."}
+
+
+# Only use complete nouns from reviewed Korean statements. A word appearing
+# in both passages cannot distinguish them. Never extract a line from a slide.
+NOUN = re.compile(r"(?<!\w)([가-힣]{2,10}?)(?:에서|으로|부터|처럼|을|를|이|가|에|로|의)(?=\s|[.!]|$)")
+ASSOCIATIONS = (
+    "난 {} 얘기가 제일 먼저 떠올랐어.",
+    "음, {} 쪽으로 생각하면 금방 감이 와.",
+    "내가 기억하는 건 {} 얘기야.",
+    "나만 {} 생각이 나는 건 아니겠지.",
+    "그거 들으면 난 {} 생각부터 나더라.",
+)
+
+
+def reviewed_hints(confirmed, seats, minority, sources, pattern, rejected, normalize, issue):
+    """Build a complete repair or leave the next attempt's approved state intact."""
+    used = rejected | {normalize(confirmed[k]) for k in seats if k in confirmed}
+    result = {}
+    voices = random.sample(ASSOCIATIONS, len(ASSOCIATIONS))
+    groups = [[k for k in seats if k != minority], [minority]]
+    fields = ('common_explanation', 'liar_explanation')
+    facts = [' '.join([confirmed[field], *(confirmed[k] for k in group if k in confirmed)])
+             for field, group in zip(fields, groups)]
+    for side, group in enumerate(groups):
+        missing = [k for k in group if k not in confirmed]
+        if not missing:
+            continue
+        explanation = confirmed[fields[side]]
+        if UNSAFE.search(facts[side]) or UNSAFE.search(sources[side]):
+            return None
+        # The entire independently approved spoken fact can stand in for one NPC.
+        fact = normalize(explanation)
+        if fact not in used and not issue(explanation, pattern) and fact not in normalize(sources[side]):
+            result[missing.pop(0)] = explanation
+            used.add(fact)
+        if not missing:
+            continue
+        # Additional repairs are memory associations, never new factual claims.
+        # For translated material the reviewed Korean description is our only
+        # Korean vocabulary. Exclude words shared by the two descriptions too.
+        own = model_topics.compact(sources[side])
+        other = model_topics.compact(sources[1-side] + ' ' + facts[1-side])
+        translated = not re.search('[가-힣]{2}', own)
+        words = dict.fromkeys(NOUN.findall(facts[side]))
+        for word in words:
+            if ((not translated and word not in own) or word in other or pattern.search(word)
+                    or word in {'우리', '이것', '그것', '여기', '저기', '경우', '어떤', '이런', '부분', '방식', '자료'}):
+                continue
+            if not voices:
+                return None
+            clue = voices.pop().format(word)
+            if normalize(clue) in used:
+                continue
+            result[missing.pop(0)] = clue
+            used.add(normalize(clue))
+            if not missing:
+                break
+        if missing:
+            return None
+    return result
