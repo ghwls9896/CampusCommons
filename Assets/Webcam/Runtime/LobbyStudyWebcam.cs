@@ -709,6 +709,7 @@ namespace CampusCommons.Webcam
         void OnGUI()
         {
             if (!ShowsSeatHud) return;
+            if (player && player.TryGetComponent<LibraryInventoryUI>(out var inventory) && inventory.OwnsInput) return;
             if (button == null)
             {
                 var font = Resources.Load<Font>("KIT/NotoSansKR");

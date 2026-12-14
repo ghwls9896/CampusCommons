@@ -27,7 +27,7 @@ namespace CampusCommons.TeamShop.Editor
         const string OldPrefs = "CampusCommons.StyleShop.TestGrant.v1.";
         const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-        sealed class Fixture : IAccountTransport
+        internal sealed class Fixture : IAccountTransport
         {
             readonly HashSet<string> purchased = new HashSet<string>();
             readonly Dictionary<string, AvatarUserMetadata> looks = new Dictionary<string, AvatarUserMetadata>();

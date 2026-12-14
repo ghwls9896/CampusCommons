@@ -168,34 +168,34 @@ public class LibraryInventoryUI : MonoBehaviour
         itemStyle = new GUIStyle(GUI.skin.label);
         itemStyle.alignment = TextAnchor.MiddleCenter;
         itemStyle.wordWrap = true;
-        itemStyle.fontSize = 10;
+        itemStyle.fontSize = 12;
         itemStyle.normal.textColor = Color.white;
 
         slotNameStyle = new GUIStyle(itemStyle);
         slotNameStyle.alignment = TextAnchor.UpperCenter;
-        slotNameStyle.fontSize = 10;
+        slotNameStyle.fontSize = 11;
         slotNameStyle.wordWrap = true;
         slotNameStyle.clipping = TextClipping.Clip;
 
         equippedStyle = new GUIStyle(itemStyle);
-        equippedStyle.fontSize = 10;
+        equippedStyle.fontSize = 12;
         equippedStyle.normal.textColor = new Color(0.62f, 1f, 0.7f);
 
         equippedBadgeStyle = new GUIStyle(GUI.skin.label);
         equippedBadgeStyle.alignment = TextAnchor.MiddleCenter;
-        equippedBadgeStyle.fontSize = 9;
+        equippedBadgeStyle.fontSize = 10;
         equippedBadgeStyle.fontStyle = FontStyle.Bold;
         equippedBadgeStyle.normal.textColor = new Color(0.85f, 1f, 0.9f);
 
         hintStyle = new GUIStyle(GUI.skin.label);
-        hintStyle.fontSize = 11;
+        hintStyle.fontSize = 13;
         hintStyle.alignment = TextAnchor.MiddleLeft;
         hintStyle.normal.textColor = new Color(0.88f, 0.88f, 0.91f);
         hintStyle.wordWrap = true;
 
         levelBadgeStyle = new GUIStyle(GUI.skin.label);
         levelBadgeStyle.alignment = TextAnchor.UpperLeft;
-        levelBadgeStyle.fontSize = 10;
+        levelBadgeStyle.fontSize = 12;
         levelBadgeStyle.fontStyle = FontStyle.Bold;
         levelBadgeStyle.normal.textColor = new Color(1f, 0.93f, 0.62f);
     }
@@ -205,7 +205,17 @@ public class LibraryInventoryUI : MonoBehaviour
         if (!CanUseInput || !IsOpen) return;
         EnsureStyles();
         EnsureRewardIcons();
-        DrawInventory();
+        Rect bounds = PanelBounds(Screen.width, Screen.height, out bool split, out float scale);
+        if (scale <= 0f) return;
+        Matrix4x4 previous = GUI.matrix;
+        try
+        {
+            // IMGUI transforms mouse positions too, including right-clicks on the grid.
+            GUI.matrix = previous * Matrix4x4.TRS(new Vector3(bounds.x, bounds.y, 0f),
+                Quaternion.identity, new Vector3(scale, scale, 1f));
+            DrawInventory(new Rect(Vector2.zero, bounds.size / scale), split);
+        }
+        finally { GUI.matrix = previous; }
     }
 
     private void DrawTabButton(Rect area, InventoryTab tab, string label)
@@ -300,31 +310,41 @@ public class LibraryInventoryUI : MonoBehaviour
         GUI.Label(badge, "장착중", equippedBadgeStyle);
     }
 
-    private void DrawInventory()
+    public static Rect PanelBounds(float width, float height, out bool split, out float scale)
     {
         const float margin = 14f;
-        float panelWidth = Mathf.Min(402f, Screen.width - margin * 2f);
-        float panelHeight = Mathf.Min(720f, Screen.height - margin * 2f);
-        if (panelWidth < 190f || panelHeight < 440f) return;
+        split = height < 700f && width >= height * 1.2f;
+        var size = split ? new Vector2(648f, 546f) : new Vector2(464f, 732f);
+        scale = Mathf.Max(0f, Mathf.Min((width - 2f * margin) / size.x, (height - 2f * margin) / size.y));
+        size *= scale;
+        return new Rect(new Vector2(width - margin - size.x, margin), size);
+    }
 
-        Rect panel = new Rect(Screen.width - margin - panelWidth,
-            margin, panelWidth, panelHeight);
+    private void DrawInventory(Rect panel, bool split)
+    {
         StyleShopRuntime shop = StyleShopRuntime.Instance;
+        Color tint = GUI.color;
+        GUI.color = new Color(.09f, .13f, .15f, .82f);
+        GUI.DrawTexture(panel, Texture2D.whiteTexture);
+        GUI.color = tint;
         GUI.Box(panel, "INVENTORY  |  " + (shop != null ? shop.BalanceLabel : "코인 조회 대기") + "  |  I / ESC 닫기");
 
+        Rect avatarFrame = new Rect(panel.x + 12f, panel.y + 32f, panel.width - 24f, panel.height - 46f);
+        if (split)
+        {
+            avatarFrame.width = 204f;
+            panel.xMin = avatarFrame.xMax;
+        }
         const float gap = 8f;
-        float slot = Mathf.Clamp((panelHeight - 145f) / 7.1f, 36f, 68f);
+        float slot = split ? 80f : 78f;
         float gridWidth = Columns * slot + (Columns - 1) * gap;
         float gridHeight = Rows * slot + (Rows - 1) * gap;
         float gridX = panel.x + (panel.width - gridWidth) * 0.5f;
         float gridY = panel.yMax - gridHeight - 17f;
-        float bagTitleY = gridY - 65f;
-        float tabY = bagTitleY - 83f;
+        float bagTitleY = gridY - 59f;
+        float tabY = bagTitleY - 75f;
 
-        // Two rows of category buttons; the avatar preview automatically
-        // shortens to make room without overlapping any tab or slot.
-        Rect avatarFrame = new Rect(panel.x + 12f, panel.y + 32f,
-            panel.width - 24f, Mathf.Max(52f, tabY - (panel.y + 32f) - 8f));
+        if (!split) avatarFrame.yMax = tabY - 8f;
         GUI.Box(avatarFrame, "MY CHARACTER");
         if (preview == null) preview = GetComponent<LibraryAvatarPreview>();
         Texture avatarTexture = preview != null ? preview.PreviewTexture : null;
@@ -417,7 +437,7 @@ public class LibraryInventoryUI : MonoBehaviour
                         hoveredShopItem = fashionItem.Name + "   ·   " + shop.PriceLabel(fashionItem.Id);
                     Texture fashionIcon = StyleShopIcons.Get(fashionItem);
                     string displayName = InventoryItemName(fashionItem);
-                    const float nameHeight = 27f;
+                    const float nameHeight = 31f;
                     float iconHeight = Mathf.Max(16f, cell.height - nameHeight - 10f);
                     if (fashionIcon != null)
                     {

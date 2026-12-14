@@ -1,0 +1,20 @@
+{
+  "id": "cc-122",
+  "title": "[인벤토리] I 키 패널 확대와 레벨·공부 HUD 겹침 방지",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-122-inventory-layout",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/122",
+  "scope": [
+    "Assets/Account/Scripts/AccountView.ProgressHud.cs",
+    "Assets/TeamInventory/Editor/InventoryIntegrationChecks.cs",
+    "Assets/TeamInventory/LibraryInventoryUI.cs",
+    "Assets/TeamShop/Editor/CoinShopPlayChecks.cs",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1에서 모의 계정으로 인벤토리 Play Mode 검사",
+    "화면 크기별 패널 배치, 단축키, 방 이동과 입력 해제 검사"
+  ]
+}
