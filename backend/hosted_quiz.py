@@ -1,11 +1,14 @@
 """Authenticated calls to the project's fixed quiz service endpoints."""
 import asyncio
+import logging
 import os
 import time
 
 import httpx
 
 from quiz import AnswerSubmission, QuizError, validate_grades, validate_quiz
+
+logger = logging.getLogger(__name__)
 
 
 class HostedQuiz:
@@ -49,6 +52,10 @@ class HostedQuiz:
             code = error.get('code') if isinstance(error, dict) else None
         except ValueError:
             code = None
+        if response.status_code == 408 and path == '/v1/quizzes' and code in (None, 'upload_timeout'):
+            # The upstream never received the full request. Only the caller's
+            # normal retry policy can authorize and reserve another attempt.
+            raise QuizError('generation_timeout', '출제 서버 전송 시간이 초과됐습니다.', 504)
         messages = {
             'busy': '퀴즈 서버가 다른 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.',
             'daily_limit': '오늘 퀴즈 서버의 AI 사용 한도에 도달했습니다.',
@@ -109,17 +116,51 @@ class OregonQuiz(HostedQuiz):
 
     def wake_on_entry(self):
         now = time.monotonic()
-        if now - self.last_wake < 300 or (self.waking and not self.waking.done()):
+        if self.waking and not self.waking.done():
+            return
+        if now - self.last_wake < 300:
             return
         self.last_wake = now
         self.waking = asyncio.create_task(self._wake())
 
+    async def wait_until_ready(self):
+        # Recheck after a long pause in the file picker. A departure must not
+        # cancel a cold start shared by both uploads.
+        self.wake_on_entry()
+        wake = self.waking
+        if wake is not None and not await asyncio.shield(wake):
+            if self.waking is wake:
+                self.last_wake = float('-inf')
+            raise QuizError('relay_starting', '출제 서버가 준비 중입니다. 잠시 후 다시 시도해 주세요.', 503)
+
     async def _wake(self):
+        started = time.monotonic()
+        ready = False
         try:
-            async with httpx.AsyncClient() as client:
-                await client.get(self.ORIGIN + '/healthz', timeout=75, follow_redirects=False)
-        except httpx.RequestError:
-            pass  # The actual generation request can independently wake the relay.
+            # Only a health check can be queued at the cold proxy. Never park a
+            # private request body or reserve Gemini quota while Render spins up.
+            async with asyncio.timeout(90), httpx.AsyncClient() as client:
+                for delay in (0, 1, 3):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    try:
+                        response = await client.get(self.ORIGIN + '/healthz', timeout=80, follow_redirects=False)
+                        if response.status_code == 200:
+                            health = response.json()
+                            if (isinstance(health, dict) and health.get('status') == 'ok'
+                                    and isinstance(health.get('quiz'), dict)
+                                    and health['quiz'].get('role') == 'generator'):
+                                ready = True
+                                break
+                        elif response.status_code not in (408, 502, 503, 504):
+                            break
+                    except (httpx.RequestError, ValueError):
+                        continue
+        except TimeoutError:
+            pass
+        if not ready or time.monotonic() - started >= 2:
+            logger.warning('Quiz relay ready=%s elapsed=%.2fs', ready, time.monotonic() - started)
+        return ready
 
     async def _post(self, client, path, **kwargs):
         # Only a blank, authenticated reservation reaches the durable daily counter.

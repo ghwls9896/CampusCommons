@@ -25,6 +25,38 @@ class QuizError(Exception):
         self.code, self.message, self.status = code, message, status
 
 
+class GeminiOverloaded(QuizError):
+    """Distinguish a real upstream 503 from our proxy or a local configuration error."""
+
+
+class QuizCapacity:
+    """Per generator process. Keep only availability deadlines, never PDF or identity."""
+    PRIMARY = 'gemini-3.5-flash-lite'
+    RECOVERY = 'gemini-3.1-flash-lite'
+
+    def __init__(self):
+        self.busy_until = 0.
+        self.recovery_blocked_until = 0.
+
+    def choose(self, configured, level):
+        now = time.monotonic()
+        if (level is not None and configured == self.PRIMARY
+                and self.recovery_blocked_until <= now < self.busy_until):
+            return self.RECOVERY
+        return configured
+
+    def failed(self, model, error):
+        now = time.monotonic()
+        if model == self.RECOVERY:
+            self.recovery_blocked_until = now + 60
+            self.busy_until = 0.
+        elif model == self.PRIMARY and isinstance(error, GeminiOverloaded):
+            self.busy_until = now + 12
+
+
+quiz_capacity = QuizCapacity()
+
+
 class GradingCriterion(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     description: str=Field(min_length=1,max_length=500)
@@ -373,11 +405,22 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
             'responseFormat': {'text': {'mimeType': 'APPLICATION_JSON', 'schema': Generation.model_json_schema()}},
         },
     }
-    if model == 'gemini-3.5-flash-lite':
+    # One authorized request, one provider call. Only the gateway can decide
+    # to retry and must reserve a fresh slot before this code runs again.
+    selected = quiz_capacity.choose(model, target_level)
+    if selected in (QuizCapacity.PRIMARY, QuizCapacity.RECOVERY):
         body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'minimal'}
-    response = await request_gemini(body, api_key, model, client,
-                                    read_timeout=question_read_timeout(len(data), pages))
-    return validate_quiz(response, pages)
+    try:
+        response = await request_gemini(body, api_key, selected, client,
+                                        read_timeout=question_read_timeout(len(data), pages))
+        questions = validate_quiz(response, pages)
+    except QuizError as error:
+        if target_level is not None and model == QuizCapacity.PRIMARY and error.code != 'insufficient_material':
+            quiz_capacity.failed(selected, error)
+        raise
+    if selected != model:
+        logger.warning('Quiz recovery completed model=%s', selected)
+    return questions
 
 
 async def grade_answers(answers: list[AnswerSubmission], api_key: str, model: str, client: httpx.AsyncClient) -> dict:
@@ -409,6 +452,8 @@ async def request_gemini(body: dict,api_key: str,model: str,client: httpx.AsyncC
         # Keep documents, keys and upstream error bodies out of logs.
         logger.warning("Gemini generateContent returned HTTP %d (model=%s, %.2fs)",
                        response.status_code, model, time.monotonic()-started)
+    if response.status_code == 503:
+        raise GeminiOverloaded('provider_unavailable', 'AI 서비스가 일시적으로 혼잡합니다.', 502)
     if response.status_code == 429:
         raise QuizError('quota_exceeded', 'Gemini 무료 요청 또는 토큰 한도에 도달했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.', 429)
     if response.status_code in (401, 403):
