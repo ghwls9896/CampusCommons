@@ -1,5 +1,6 @@
 """Capture the single display containing the foreground window."""
 from base64 import b64decode
+from functools import lru_cache
 from io import BytesIO
 import json
 import os
@@ -9,13 +10,39 @@ import sys
 
 from screen_study import Window
 
-MAC_HELPER = Path(__file__).with_name('study-window')
+MAC_HELPER = Path(os.environ.get('CAMPUS_STUDY_HELPER_DIR') or Path(__file__).resolve().parent) / 'study-window'
+
+
+@lru_cache(maxsize=1)
+def _vision():
+    import ctypes
+    try:
+        lib = ctypes.CDLL(str(MAC_HELPER.with_name('libstudy_camera.dylib')))
+        read = getattr(lib, 'study_camera_hands', None) or lib.study_camera_evidence
+        read.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_float)]
+        read.restype = ctypes.c_int32
+        return read
+    except (OSError, AttributeError):
+        return None
 
 
 def camera_evidence(jpeg):
     if sys.platform != 'darwin' or not MAC_HELPER.is_file():
         return {}
-    return MacDesktop().call('camera', data=jpeg, timeout=2)
+    read = _vision()
+    if read is None:  # Existing editor installs before protocol 16.
+        return MacDesktop().call('camera', data=jpeg, timeout=2)
+    import ctypes
+    center = (ctypes.c_float * 4)()
+    mask = read(jpeg, len(jpeg), center)
+    if not mask & 1:
+        return {}
+    hands = [tuple(center[:2])] if mask & 4 else []
+    if mask & 32:
+        hands.append(tuple(center[2:]))
+    return dict(person=bool(mask & 2), hand=bool(mask & 4), hand_centers=hands,
+                hand_center=hands[0] if hands else None,
+                eyesOpen=bool(mask & 8), empty=bool(mask & 16))
 
 
 def desktop_provider():

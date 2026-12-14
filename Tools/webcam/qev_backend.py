@@ -5,8 +5,9 @@ ff55034b2f488e03fab774dc380b08d67a93071b, using its prompt, trained readout,
 condition head and calibration. See QEV-NOTICE.txt. No generated text is used.
 """
 from desktop_capture import camera_evidence
+from screen_study import paper_evidence
+import handset as phone_objects
 from io import BytesIO
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import gc
 import math
@@ -32,8 +33,14 @@ CAMERA_CRITERIA = {
     **{name: CRITERIA[name] for name in ('phone', 'other', 'away', 'drowsy')},
 }
 HANDSET_CRITERIA = {
-    'handset': 'The person is holding or touching a small smartphone, reading its display, tapping, texting or calling.',
-    'unused': 'Hands are empty, holding a book, paper or another object, or resting. A phone left on the desk is unused.',
+    'handset': 'A distinct smartphone is visible in the person’s hand. They are using its display or holding it to their ear.',
+    'unused': 'No clear handheld phone in use. This includes looking down, using a keyboard, mouse or trackpad, partly hidden hands, books and a phone resting on a desk.',
+}
+ACTIVITY_CRITERIA = {
+    'phone': 'Using a phone held in the hand, or making a phone call.',
+    'work': 'Typing at a keyboard, using a computer, reading, writing or holding a book.',
+    'absent': 'No person at this desk.',
+    'other': 'Anything else, including resting or eating.',
 }
 SEAT_CRITERIA = {
     'empty': 'The foreground seat is empty. People on a screen, in a poster or far behind the seat do not occupy it.',
@@ -210,7 +217,9 @@ class QEVBackend:
             gc.collect()
             torch.mps.empty_cache()
         if progress: progress('validate')
-        return cls(model, device, mode)
+        backend = cls(model, device, mode)
+        backend.phone_detector = phone_objects.load(Path(model_dir).parent / 'app')
+        return backend
 
     def prime_camera(self):
         """Initialize the common camera inference path using only generated pixels."""
@@ -218,25 +227,117 @@ class QEVBackend:
         with Image.new('RGB', (512, 288), '#384655') as image, BytesIO() as data:
             image.paste('#c2b4a3', (80, 30, 350, 240))
             image.save(data, format='JPEG', quality=85)
+            self.camera_precheck(data.getvalue())
             self.classify_with(data.getvalue(), CAMERA_CRITERIA, 'A camera view of the user at a study desk.')
 
     def classify(self, data):
         return self.classify_with(data, CRITERIA, 'A camera view. A person may be present or absent.')
 
-    def classify_pose(self, data):
+    def camera_decision(self, state, confidence, seconds=0):
+        scores = dict.fromkeys(CAMERA_CRITERIA, 0.)
+        scores[state] = confidence
+        scores['other'] = 1 - confidence
+        return dict(mode=self.mode, ok=True, state=state, probabilities=scores,
+                    camera_confirmed=True, confidence=confidence, seconds=seconds)
+
+    def camera_precheck(self, data):
+        hints = camera_evidence(data)
+        empty = hints.get('empty') and hints.get('person') is False and not hints.get('hand')
+        detector = getattr(self, 'phone_detector', None)
+        if empty or detector is not None or getattr(self, 'warming', False):
+            from PIL import Image
+            with Image.open(BytesIO(data)) as source:
+                if source.format != 'JPEG' or source.width * source.height > 1638400:
+                    raise ValueError('Expected a camera JPEG')
+                if not self.readable(source, True):
+                    return hints, dict(ok=True, observed=False, mode=self.mode)
+                # The wide-angle Mac camera can make the seated person too small
+                # for the full-frame hand or presence detector. Remap to original pixels.
+                if hints and not hints.get('hand') and source.width >= 1.45 * source.height:
+                    left = (source.width - source.height) // 2
+                    with source.crop((left, 0, left + source.height, source.height)) as crop, BytesIO() as jpeg:
+                        crop.save(jpeg, format='JPEG', quality=86)
+                        detail = camera_evidence(jpeg.getvalue())
+                    if detail.get('person'):
+                        empty = False
+                        hints.update(person=True, empty=False, eyesOpen=bool(hints.get('eyesOpen') or detail.get('eyesOpen')))
+                        hands = [((left + x * source.height) / source.width, y)
+                                 for x, y in detail.get('hand_centers', ())]
+                        if hands:
+                            hints.update(hand=True, hand_center=hands[0], hand_centers=hands)
+                if empty:
+                    return hints, self.camera_decision('away', 1.)
+                if detector is None:
+                    return hints, None
+                held, center = phone_objects.match_phone(
+                    detector(source), hints.get('hand_centers', ()), source.width / source.height)
+                if held:
+                    return hints, self.camera_decision('phone', 1.)
+                if center is not None:
+                    hints['device_center'] = center
+        return hints, None
+
+    def inspect_hand_region(self, data, center):
+        from PIL import Image
+        with Image.open(BytesIO(data)) as image, BytesIO() as pixels:
+            w, h = image.size
+            side = max(84, min(w, h) * .52)
+            x, y = w * center[0], h * center[1]
+            if not (0 <= x <= w and 0 <= y <= h):
+                return None
+            bounds = max(0, x-side*.5), max(0, y-side*.65), min(w, x+side*.5), min(h, y+side*.35)
+            with image.crop(bounds) as region:
+                region.save(pixels, format='JPEG', quality=85)
+            # A new crop needs its own vision features. It never leaves this process.
+            return self.classify_with(pixels.getvalue(), HANDSET_CRITERIA,
+                'Close-up of hands. Check if fingers are holding a mobile phone, not a book, pen or keyboard.')
+
+    def classify_pose(self, data, *, hints=None):
+        if hints is None:
+            hints, decision = self.camera_precheck(data)
+            if decision is not None:
+                return decision
         frame_features = []
         def classify(criteria, view):
             return self.classify_with(data, criteria, view, frame_features=frame_features)
 
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            native = worker.submit(camera_evidence, data)
-            result = classify(CAMERA_CRITERIA, 'A camera view of the user at a study desk.')
-            if not result.get('observed', True):
-                return result
-            hints = native.result()
+        def inspect_handset():
+            return classify(HANDSET_CRITERIA,
+                'Inspect what the foreground person is holding and using in this camera image.')
+
+        # A visible hand can be typing or holding a book. Check the object before
+        # asking about posture, even when a phone obscures the face.
+        handset = inspect_handset() if hints.get('hand') else None
+        if handset is not None:
+            if not handset.get('observed', True):
+                return handset
+            score = handset['probabilities']['handset']
+            if score >= .82:
+                return self.camera_decision('phone', score, handset['seconds'])
+            if .45 <= score < .82:
+                activity = classify(ACTIVITY_CRITERIA, 'Camera view. Check hands, face and nearby objects.')
+                if activity['probabilities']['phone'] >= .80:
+                    return self.camera_decision('phone', activity['probabilities']['phone'],
+                                                handset['seconds'] + activity['seconds'])
+        result = classify(CAMERA_CRITERIA, 'A camera view of the user at a study desk.')
+        if not result.get('observed', True):
+            return result
         scores = result['probabilities']
         state = result['state']
+        # The whole frame can look like computer use while a small phone is held
+        # at chest height. Neither global score should veto a local check.
+        centers = [hints.get('device_center'), *(hints.get('hand_centers') or [hints.get('hand_center')])]
+        checked = []
+        for center in centers:
+            if not center or any(math.dist(center, previous) < .12 for previous in checked):
+                continue
+            checked.append(center)
+            region = self.inspect_hand_region(data, center)
+            if region and region.get('observed', True) and region['probabilities']['handset'] >= .82:
+                return self.camera_decision('phone', region['probabilities']['handset'],
+                    result['seconds'] + (handset['seconds'] if handset else 0) + region['seconds'])
         present = hints.get('person')
+        possible_handset = False
         # Failure to find a face is not positive evidence of absence.
         # Compare partial-body activities directly against a truly empty scene.
         if (state == 'away' and present is not True and max(scores['phone'], scores['drowsy']) < .12):
@@ -251,9 +352,10 @@ class QEVBackend:
             result['seconds'] += seat['seconds']
             clues = seat['probabilities']
             empty = clues['empty']
-            if clues['handset'] >= .55:
-                return self.refine_pose(result, 'phone', clues['handset'])
-            if clues['rest'] >= .55 and not hints.get('eyesOpen'):
+            possible_handset = clues['handset'] >= .55
+            if possible_handset:
+                result = self.refine_pose(result, 'away', 0)
+            elif clues['rest'] >= .55 and not hints.get('eyesOpen'):
                 result = self.refine_pose(result, 'drowsy', clues['rest'])
             elif present is not True and empty >= (.55 if state == 'away' else .85):
                 return self.refine_pose(result, 'away', max(empty, scores['away']))
@@ -264,15 +366,27 @@ class QEVBackend:
         elif present is True:
             result = self.refine_pose(result, 'away', 0)
         state, scores = result['state'], result['probabilities']
-        if .12 <= scores['phone'] < .65 and state not in ('away', 'drowsy'):
-            handset = classify(HANDSET_CRITERIA,
-                'Inspect what the foreground person is holding and using in this camera image.')
+        # A pose (including a very confident one) is not proof of a phone. Reuse the
+        # same encoded frame for the object check so switching apps adds no extra frame.
+        if possible_handset or (scores['phone'] >= .12 and state not in ('away', 'drowsy')):
+            if handset is None:
+                handset = inspect_handset()
             result['seconds'] += handset['seconds']
-            if handset['probabilities']['handset'] >= .80:
-                return self.refine_pose(result, 'phone', handset['probabilities']['handset'])
-            if state == 'phone' and handset['probabilities']['unused'] >= .8:
-                result = self.refine_pose(result, 'phone', 0)
-                state, scores = result['state'], result['probabilities']
+            score = handset['probabilities']['handset']
+            corroborated = (possible_handset and clues['handset'] >= .8) or scores['phone'] >= .35
+            if score >= .80 or (corroborated and score >= .75):
+                checked = self.refine_pose(result, 'phone', score)
+                checked['camera_confirmed'] = bool(corroborated)
+                return checked
+            if state == 'phone' or possible_handset:
+                # A rejected handset guess does not establish paper study or sleep.
+                # Require the active display to resolve computer use.
+                revised = dict(scores)
+                revised['screen'] += revised['phone']
+                revised['phone'] = 0
+                state = max(revised, key=revised.get)
+                result = {**result, 'state': state, 'confidence': revised[state], 'probabilities': revised}
+                scores = revised
         if state == 'drowsy' or (state in ('paper', 'screen', 'other') and scores['drowsy'] >= .15 and scores[state] < .55):
             posture = classify(POSTURE_CRITERIA,
                 'Inspect the eyes, head support, hands and material directly under the head.')
@@ -322,6 +436,8 @@ class QEVBackend:
                             regions = ()
                             break
             evidence = words[:4000].casefold()
+            if not regions and paper_evidence(title, evidence) and self.readable(image, False):
+                return 'study'
             academic = sum(bool(re.search(pattern, evidence)) for pattern in
                 (r'\babstract\b|초록', r'\b(methods?|methodology)\b|연구 방법', r'\bresults?\b|연구 결과',
                  r'\b(references|bibliography)\b|참고문헌', r'\b(keywords|introduction)\b|주제어|서론', r'\b(lecture|theorem|equation)\b|강의|정리 증명'))
@@ -358,23 +474,30 @@ class QEVBackend:
                         return 'unknown'
         return result
 
+    @staticmethod
+    def readable(image, camera):
+        from PIL import ImageStat
+        with image.convert('L') as luminance, luminance.resize((32, 32)) as sample:
+            histogram = sample.histogram()
+            clipped = camera and max(sum(histogram[:13]), sum(histogram[245:])) >= .96 * sample.width * sample.height
+            return not clipped and ImageStat.Stat(sample).stddev[0] >= 2.5
+
     def classify_with(self, data, criteria, view, frame_features=None):
-        from PIL import Image, ImageStat
+        from PIL import Image
         started = time.perf_counter()
         if not 0 < len(data) <= 2 * 1024 * 1024:
             raise ValueError('Camera JPEG must be at most 2 MiB.')
         with Image.open(BytesIO(data)) as source:
             if source.format != 'JPEG' or source.width * source.height > 1638400:
                 raise ValueError('Expected a JPEG within the accurate-mode pixel budget.')
-            if criteria is CAMERA_CRITERIA or criteria is SCREEN_CRITERIA:
-                with source.convert('L') as luminance, luminance.resize((32, 32)) as sample:
-                    histogram = sample.histogram()
-                    clipped_camera = criteria is CAMERA_CRITERIA and max(
-                        sum(histogram[:13]), sum(histogram[245:])) >= .96 * sample.width * sample.height
-                    if clipped_camera or ImageStat.Stat(sample).stddev[0] < 2.5:
-                        return {'ok': True, 'observed': False, 'mode': self.mode, 'device': self.device}
+            if criteria is CAMERA_CRITERIA or criteria is SCREEN_CRITERIA or criteria is HANDSET_CRITERIA:
+                if not self.readable(source, criteria is not SCREEN_CRITERIA):
+                    return {'ok': True, 'observed': False, 'mode': self.mode, 'device': self.device}
             from qev import DecisionRequest
             with source.convert('RGB') as image:
+                if criteria is not SCREEN_CRITERIA:
+                    # Keep the full-frame encoder fast. Hand crops still use the original JPEG.
+                    image.thumbnail((512, 512))
                 request = DecisionRequest.model_validate(build_request(criteria, view))
                 answer = predict_image(self.model, request, image, frame_features)
         return {'ok': True, **validate_answer(answer, criteria), 'seconds': time.perf_counter() - started,

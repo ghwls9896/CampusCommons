@@ -37,7 +37,8 @@ private final class StudyCamera: NSObject, AVCaptureVideoDataOutputSampleBufferD
         guard now >= nextSample, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         nextSample = now + 0.12
         let image = CIImage(cvPixelBuffer: pixels)
-        let scale = min(1, 512 / max(image.extent.width, image.extent.height))
+        // Preserve small objects in both hands for local crops, even on a wide webcam.
+        let scale = min(1, 960 / max(image.extent.width, image.extent.height))
         let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let jpeg = context.jpegRepresentation(of: scaled, colorSpace: color,
                 options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.85]) else { return }

@@ -1,0 +1,41 @@
+{
+  "id": "cc-120",
+  "title": "[웹캠] 첫 착석 대기 단축과 arXiv·휴대폰·자리비움 인식 개선",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-120-study-recognition",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/120",
+  "scope": [
+    "Assets/Webcam/Editor/StudySessionChecks.cs",
+    "Assets/Webcam/Editor/WebcamLobbyVerification.cs",
+    "Assets/Webcam/Runtime/LobbyStudyWebcam.cs",
+    "Assets/Webcam/Runtime/LocalStudyProcess.cs",
+    "Assets/Webcam/Runtime/RuntimePackageInstaller.cs",
+    "Assets/Webcam/Runtime/StudyRecordService.cs",
+    "Assets/Webcam/Runtime/StudySession.cs",
+    "Assets/Webcam/Runtime/StudyTracker.cs",
+    "Tools/distribution/prepare_runtime.py",
+    "Tools/distribution/smoke_runtime.py",
+    "Tools/study/StudyTests.cs",
+    "Tools/webcam/desktop_capture.py",
+    "Tools/webcam/handset.py",
+    "Tools/webcam/install_runtime.py",
+    "Tools/webcam/live.py",
+    "Tools/webcam/qev_backend.py",
+    "Tools/webcam/screen_study.py",
+    "Tools/webcam/study_camera.swift",
+    "Tools/webcam/study_vision.swift",
+    "Tools/webcam/study_window.swift",
+    "Tools/webcam/tests/test_live.py",
+    "Tools/webcam/tests/test_qev_backend.py",
+    "Tools/webcam/tests/test_screen_study.py",
+    "docs/distribution/DESKTOP.md",
+    "docs/study/RECORDS.md"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 로비 착석·퇴장 Play Mode 검사",
+    "카메라와 활성 창 조합, arXiv 본문, 창 전환, 첫 응답과 시간 집계 회귀 검사",
+    "macOS 오프라인 런타임과 실제 게임 실행 확인"
+  ]
+}

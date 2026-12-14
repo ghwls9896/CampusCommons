@@ -6,8 +6,25 @@ import subprocess
 import sys
 import venv
 
-APP_FILES = ('live.py', 'qev_backend.py', 'desktop_capture.py', 'screen_study.py',
+APP_FILES = ('live.py', 'qev_backend.py', 'handset.py', 'desktop_capture.py', 'screen_study.py',
              'study_status.py', 'index.html', 'app.js', 'style.css')
+
+
+def install_detector(destination):
+    # Build / explicit installation only. The running game never downloads weights.
+    import tempfile
+    from urllib.request import urlopen
+    from handset import FILENAME, verified
+    path = destination / FILENAME
+    if verified(path):
+        return
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        staged = Path(tmp) / FILENAME
+        with urlopen('https://download.pytorch.org/models/' + FILENAME, timeout=90) as response, staged.open('wb') as out:
+            shutil.copyfileobj(response, out)
+        if not verified(staged):
+            raise ValueError('Phone detector download checksum mismatch')
+        staged.replace(path)
 
 
 def install_app(destination):
@@ -18,7 +35,8 @@ def install_app(destination):
         temporary = destination / 'libstudy_camera.building'
         try:
             subprocess.run(['xcrun', 'swiftc', '-O', '-emit-library', '-target', 'arm64-apple-macosx15.0',
-                            str(source / 'study_camera.swift'), '-o', str(temporary)], check=True)
+                            str(source / 'study_camera.swift'), str(source / 'study_vision.swift'),
+                            '-o', str(temporary)], check=True)
             temporary.replace(camera)
         finally:
             temporary.unlink(missing_ok=True)
@@ -33,6 +51,7 @@ def install_app(destination):
                 temporary.unlink(missing_ok=True)
     for name in APP_FILES:
         shutil.copy2(source / name, destination / name)
+    install_detector(destination)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

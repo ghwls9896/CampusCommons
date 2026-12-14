@@ -28,7 +28,15 @@ public static class WebcamLobbyVerification
             if(stage==0){
                 if(Time.timeSinceLevelLoad<2)return;
                 player=UnityEngine.Object.FindAnyObjectByType<Player>();study=UnityEngine.Object.FindAnyObjectByType<LobbyStudyWebcam>();
-                Check(player && study,"Player/bootstrap missing");study.SendMessage("OnApplicationFocus",false);Check(!study.IsRunning,"Standing must not start analysis");
+                Check(player && study,"Player/bootstrap missing");
+                // In this offline scene the account overlay disables Player before Start.
+                if (!player.didStart)
+                {
+                    CampusCommons.Account.AccountGate.Instance.World.Release();
+                    Check(Time.timeSinceLevelLoad < 20, "Test player failed to start");
+                    return;
+                }
+                study.SendMessage("OnApplicationFocus",false);Check(!study.IsRunning,"Standing must not start analysis");
                 var seat=UnityEngine.Object.FindObjectsByType<Seat>().First(x=>!x.occupant && Mathf.Abs(x.transform.position.x)<30);
                 seatForTest=seat;
                 var body=player.GetComponent<CharacterController>();body.enabled=false;player.transform.position=seat.transform.position-Vector3.up*.6f;body.enabled=true;
