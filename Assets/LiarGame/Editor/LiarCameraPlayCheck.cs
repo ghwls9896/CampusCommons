@@ -299,11 +299,27 @@ namespace CampusCommons.LiarGame.Editor
             foreach (bool guest in new[] { false, true })
             {
                 typeof(LiarGameBackend).GetProperty("Guest").SetValue(screen.GetComponent<LiarGameBackend>(), guest);
+                var pageField = typeof(LiarGameScreen).GetField("page", Private);
+                pageField.SetValue(screen, Enum.Parse(pageField.FieldType, guest ? "Waiting" : "Loading"));
+                typeof(LiarGameScreen).GetField("preparing", Private).SetValue(screen, guest);
+                typeof(LiarGameScreen).GetField("busy", Private).SetValue(screen, !guest);
+                Send("Render");
+                Check(Field<GameObject>("loading").activeInHierarchy && entry.isActiveAndEnabled && entry.interactable,
+                    "Preparation must allow team chat for " + (guest ? "guest" : "host"));
+                Check(Field<GameObject>("chatPanel").transform.GetSiblingIndex() >
+                      Field<GameObject>("loading").transform.GetSiblingIndex(), "Loading overlay covers chat");
+                CheckKoreanInput(entry);
+                entry.text = "입력하던 문장";
+                string early = "방장 · 준비 중에 보낸 메시지";
+                Send("UpdateChat", early, 1);
                 int turn = guest ? 2 : 1;
                 Send("BeginRound", new LiarGameBackend.StartResponse {
                     round_id = "fixture", names = ServerNames, turn = turn, progress = 1, guest = guest,
-                    previous_lines = guest ? Clues(1) : null, lines = Clues(turn)
+                    previous_lines = guest ? Clues(1) : null, lines = Clues(turn), chat = early, chat_revision = 1
                 });
+                Check(entry.text == "입력하던 문장" && Field<TMP_Text>("chatLog").text == early,
+                    "Opening the first clue lost the draft or chat history");
+                entry.text = "";
                 Send("UpdateChat", "지민 · 첫 줄\n하린 · 둘째 줄\n서준 · 셋째 줄\n민재 · 넷째 줄", turn);
                 yield return null;
                 Check(!PlayerLabels, "Player labels cover a speaker");
@@ -342,6 +358,8 @@ namespace CampusCommons.LiarGame.Editor
                     progress = 7, turn = turn, preparing = true, remaining_ms = 60000
                 });
                 Check(!PlayerLabels, "Player labels cover the wait for the next turn");
+                Check(entry.isActiveAndEnabled, "Extra turn preparation hid the chat");
+                CheckKoreanInput(entry);
                 Send("ApplyState", new LiarGameBackend.NextResponse { progress = 7, turn = turn, remaining_ms = 60000 });
                 Check(PlayerLabels, "Discussion player labels did not return");
                 CheckDrag();

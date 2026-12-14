@@ -146,11 +146,14 @@ namespace CampusCommons.LiarGame
             public string[] names;
             public int[] levels;
             public SeatLook[] looks;
+            public string chat;
+            public int chat_revision;
         }
         [Serializable] private class AppearanceUpdate { public string session_id; public LobbyAppearance appearance; }
         [Serializable] private class SeatVisit { public string session_id, visit; }
         private readonly string visitId = Guid.NewGuid().ToString("N");
         internal event Action<SeatMap> SeatsChanged;
+        internal bool PreparingChat { get; set; }
         private bool readingSeats;
         private float nextSeatRead;
 
@@ -158,7 +161,7 @@ namespace CampusCommons.LiarGame
         {
             if (!HasSession || SeatsChanged == null || readingSeats || Time.unscaledTime < nextSeatRead) return;
             readingSeats = true;
-            nextSeatRead = Time.unscaledTime + 2;
+            nextSeatRead = Time.unscaledTime + (PreparingChat ? .75f : 2f);
             string sid = SessionId;
             var look = LocalStyle?.Capture();
             var body = look == null ? JsonUtility.ToJson(new SessionRequest { session_id = sid })
@@ -190,7 +193,7 @@ namespace CampusCommons.LiarGame
         public void Chat(string text, Action<NextResponse> success, Action<string> failure)
         {
             StartCoroutine(PostJson("/api/chat", JsonUtility.ToJson(new Message {
-                session_id = SessionId, round_id = roundId, turn = Turn, text = text
+                session_id = SessionId, round_id = roundId ?? "", turn = Turn, text = text
             }), json => success(JsonUtility.FromJson<NextResponse>(json)), failure, 10));
         }
 

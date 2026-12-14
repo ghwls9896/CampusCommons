@@ -343,8 +343,6 @@ namespace CampusCommons.LiarGame
             timerFill.pivot = new Vector2(0, 0);
             timerFill.sizeDelta = new Vector2(0, 4);
             timer.AddComponent<Image>().color = Gold;
-            BuildChat(canvasGo.transform);
-
             discussionActions = NewUI("Team decision", canvasGo.transform);
             PlaceAboveChat(Rect(discussionActions), 56);
             var commands = ButtonRow(discussionActions.transform);
@@ -367,6 +365,8 @@ namespace CampusCommons.LiarGame
             SetBounds(Rect(loadingCard), new Vector2(.31f, .5f), new Vector2(.69f, .5f));
             loadingTitle = Label(loadingCard.transform, "", 33, Gold, FontStyles.Bold);
             loadingTitle.alignment = TextAlignmentOptions.Center;
+            // Keep the input above the loading scrim on both desktop platforms.
+            BuildChat(canvasGo.transform);
 
             BuildVerdictEffects(canvasGo.transform);
             subtitleObject = NewUI("Cinematic subtitle", canvasGo.transform);
@@ -489,7 +489,8 @@ namespace CampusCommons.LiarGame
             detailPanel.gameObject.SetActive(showDetails && !preparing);
             dialogueHud.SetActive(live && !preparing);
             timerFill.gameObject.SetActive(discussing);
-            chatPanel.SetActive(live && !preparing);
+            backend.PreparingChat = page == Page.Loading;
+            chatPanel.SetActive(live || page == Page.Loading || (page == Page.Waiting && preparing));
             loading.SetActive(page is Page.Loading or Page.VotePending || preparing);
             loadingTitle.text = page == Page.VotePending ? "지목 확인 중" : "준비중";
             discussionActions.SetActive(page == Page.Discussion && !preparing);
@@ -587,6 +588,7 @@ namespace CampusCommons.LiarGame
 
         private void UpdateInvitation(LiarGameBackend.SeatMap map)
         {
+            if (page == Page.Loading && map.chat != null) UpdateChat(map.chat, map.chat_revision);
             if (openingRoom || page != Page.Upload) return;
             bool hasGuest = false;
             for (int i = 0; i < map.names.Length; i++)
@@ -668,7 +670,9 @@ namespace CampusCommons.LiarGame
 
         private void Joined(LiarGameBackend.StartResponse room)
         {
+            ResetChat();
             if (!room.waiting) { BeginRound(room); return; }
+            UpdateChat(room.chat, room.chat_revision);
             busy = false;
             error = "";
             if (!room.guest) { page = Page.Upload; hostCode = room.code; }
@@ -768,8 +772,9 @@ namespace CampusCommons.LiarGame
                 nextPoll = Time.unscaledTime + .6f;
                 backend.Join(backend.Code, room => {
                     polling = false;
-                    if (!room.waiting) BeginRound(room);
-                    else if (preparing != room.preparing || error.Length > 0)
+                    if (!room.waiting) { BeginRound(room); return; }
+                    UpdateChat(room.chat, room.chat_revision);
+                    if (preparing != room.preparing || error.Length > 0)
                     {
                         preparing = room.preparing;
                         error = "";
@@ -1026,13 +1031,8 @@ namespace CampusCommons.LiarGame
             preparing = false;
             extra = null;
             previousLines = Array.Empty<LiarGameBackend.NpcMessage>();
-            draftOnBlur = null;
-            chatEntry.text = "";
+            ResetChat();
             voteRoundId = null;
-            sending = false;
-            chatRevision = 0;
-            chatErrorUntil = 0;
-            UpdateChat("", 0);
             reusePdf &= !backend.Guest;
             busy = false;
             acknowledging = false;

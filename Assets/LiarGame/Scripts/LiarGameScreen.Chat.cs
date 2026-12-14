@@ -54,7 +54,7 @@ namespace CampusCommons.LiarGame
             SetBounds(input, Vector2.zero, Vector2.right);
             input.offsetMin = new Vector2(12, 10);
             input.offsetMax = new Vector2(-124, 56);
-            var send = ActionButton(panel, "보내기", SendChat);
+            var send = ActionButton(panel, "보내기", SendChat, ignoreBusy: true);
             var button = Rect(send.gameObject);
             SetBounds(button, Vector2.right, Vector2.right);
             button.offsetMin = new Vector2(-112, 10);
@@ -79,6 +79,19 @@ namespace CampusCommons.LiarGame
             draftOnBlur = null;
         }
 
+        private int chatSession;
+
+        private void ResetChat()
+        {
+            chatSession++;
+            draftOnBlur = null;
+            chatEntry.text = "";
+            sending = false;
+            chatRevision = 0;
+            chatErrorUntil = 0;
+            UpdateChat("", 0);
+        }
+
         private void SendChat()
         {
             if (sending || !chatPanel.activeInHierarchy) return;
@@ -91,9 +104,10 @@ namespace CampusCommons.LiarGame
                 return;
             }
             sending = true;
-            string round = voteRoundId;
+            // An acknowledgement from preparation is still valid after the first clue.
+            int session = chatSession;
             postChat(text, state => {
-                if (round != voteRoundId) return;
+                if (session != chatSession) return;
                 sending = false;
                 if ((draftOnBlur ?? VisibleChatDraft()) == draft)
                 {
@@ -102,7 +116,7 @@ namespace CampusCommons.LiarGame
                 }
                 UpdateChat(state.chat, state.chat_revision);
             }, message => {
-                if (round != voteRoundId) return;
+                if (session != chatSession) return;
                 sending = false;
                 RestoreChatDraft();
                 ShowChatError(message);
