@@ -23,6 +23,12 @@ Windows 팀원은 [검토·실행 순서](WINDOWS_TEAM.md)를 먼저 확인하�
 3. Git과 Python 3.12를 준비한 뒤 저장소 루트에서 **Windows**는 `py -3.12 Tools/webcam/install_runtime.py`, **Apple Silicon Mac**은 `python3.12 Tools/webcam/install_runtime.py`를 실행합니다. 첫 설치는 인터넷을 사용하며 Mac에서는 화면·카메라 도구를 컴파일할 Xcode Command Line Tools도 필요합니다. 이미 이 버전의 개발용 QEV를 준비했다면 재사용할 수 있습니다. [런타임 설치 안내](../../Tools/webcam/README.md)
 4. `Assets/StudyImmersive/Scenes/GrandLibrary_Living.unity`를 열고 Play → 로그인 → 로비 좌석 근처에서 **E**를 누릅니다. 요청되는 카메라 권한을 허용하고, macOS에서는 Unity의 화면 기록 권한도 허용합니다. **V**로 3인칭을 선택하고 휴대폰을 들면 머리 위 상태와 손 자세·소품을 함께 확인할 수 있습니다. 화면을 보면서 논문 창과 유튜브 창 사이를 전환하면 모니터 우측 상단에 판정이 표시됩니다. [판정 및 시간 집계](../study/RECORDS.md)
 
+### 라이어룸 NPC
+
+프로젝트를 처음 열 때 Unity 캐시에서 **Lovely Animals PACK**의 검증된 버전을 찾아 자동으로 가져옵니다. 원본 폴더가 있으면 덮어쓰지 않습니다. 처음 사용하는 PC에서는 본인 계정으로 [패키지](https://assetstore.unity.com/packages/3d/characters/animals/lovely-animals-pack-92629)를 **Package Manager → My Assets**에서 한 번 내려받고 **CampusCommons → Setup → Prepare Liar NPCs**를 실행하세요. 다른 버전이거나 일부 파일만 있다면 Package Manager에서 직접 Import한 뒤 확인하세요.
+
+배포 빌드는 캐릭터 6명의 프리팹과 메시가 준비되면 진행합니다. 완성된 게임에는 모델이 포함되며 플레이어는 따로 내려받을 필요가 없습니다.
+
 ## 배포자 빌드
 
 각 운영체제에서 해당 배포본을 만듭니다. 빌드 PC만 Unity **6000.4.5f1** 및 해당 Standalone Build Support, [uv](https://docs.astral.sh/uv/getting-started/installation/), Git과 인터넷이 필요합니다. 게임에는 빌드 도구가 필요 없습니다.

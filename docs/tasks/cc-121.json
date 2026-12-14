@@ -1,0 +1,24 @@
+{
+  "id": "cc-121",
+  "title": "[라이어룸] 팀원 PC에서 NPC 6종 복구와 빌드 전 검사",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-121-liar-npc-setup",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/121",
+  "scope": [
+    ".gitignore",
+    "Assets/LiarGame/Editor/LiarCameraPlayCheck.cs",
+    "Assets/LiarGame/Editor/LiarNpcSetup.cs",
+    "Assets/LiarGame/Editor/LiarNpcSetup.cs.meta",
+    "Assets/Webcam/Editor/DistributionBuild.cs",
+    "Tools/distribution/build-macos.sh",
+    "Tools/distribution/build-windows.ps1",
+    "docs/distribution/DESKTOP.md"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "Unity 6000.4.5f1 라이어룸 Play Mode 검사",
+    "캐시 복구와 NPC 6종 프리팹·메시 검사",
+    "데스크톱 배포 빌드 진입점 확인"
+  ]
+}
