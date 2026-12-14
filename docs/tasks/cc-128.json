@@ -1,0 +1,26 @@
+{
+  "id": "cc-128",
+  "title": "[출제] 퀴즈·탈출룸 PDF 첫 문제 대기 단축 및 Gemini 일시 장애 복구",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-128-quiz-latency",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/128",
+  "scope": [
+    "backend/quiz.py",
+    "backend/hosted_quiz.py",
+    "backend/duel.py",
+    "backend/escape_quiz.py",
+    "backend/generation.py",
+    "backend/tests/",
+    "backend/rooms.md"
+  ],
+  "shared_files": [],
+  "depends_on": [
+    "#103",
+    "#115"
+  ],
+  "validation": [
+    "오리건에서 느린 응답과 모델 실패 재현, 짧은 본문·그림·주석 PDF 전송 및 출력 검증",
+    "두 계정 퀴즈와 탈출룸 동시 요청 및 한도·인증·정답 비공개·정산 검사",
+    "백엔드 전체, Worker, 팀 도구 및 PR 검사"
+  ]
+}
