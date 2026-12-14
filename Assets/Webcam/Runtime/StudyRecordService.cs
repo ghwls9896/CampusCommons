@@ -145,7 +145,7 @@ namespace CampusCommons.Webcam
             return Available;
         }
 
-        public void Observe(double capturedAt, double[] scores, bool screenAgrees = false)
+        public void Observe(double capturedAt, double[] scores, bool screenAgrees = false, bool cameraConfirmed = false)
         {
             if (active == null) return;
             var gate = AccountGate.Instance;
@@ -155,7 +155,7 @@ namespace CampusCommons.Webcam
                 return;
             }
 
-            Tracker.Observe(capturedAt, scores, screenAgrees, Time.realtimeSinceStartupAsDouble);
+            Tracker.Observe(capturedAt, scores, screenAgrees, Time.realtimeSinceStartupAsDouble, cameraConfirmed);
             Tracker.DrainIntervals(interval => store.Append(active,
                 utcAnchor + (long)Math.Round((interval.Start - timeAnchor) * 1000),
                 utcAnchor + (long)Math.Round((interval.End - timeAnchor) * 1000),

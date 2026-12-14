@@ -17,8 +17,11 @@ if sys.platform == 'darwin':
     from os import access, X_OK
     import ctypes
     assert ctypes.CDLL(str(root/'app/libstudy_camera.dylib')).study_camera_read
+    assert ctypes.CDLL(str(root/'app/libstudy_camera.dylib')).study_camera_evidence
+    assert ctypes.CDLL(str(root/'app/libstudy_camera.dylib')).study_camera_hands
     assert access(root/'app/study-status', X_OK), 'Desktop study status component is missing'
 model=QEVBackend.load(root/'model',root/'hf-cache/hub')
+assert model.phone_detector is not None, 'Phone detector missing'
 image=Image.new('RGB',(224,224),'white');buf=BytesIO();image.save(buf,format='JPEG')
 result=model.classify(buf.getvalue())
 assert result['ok'] and result['mode']=='fast'
