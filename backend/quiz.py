@@ -334,6 +334,16 @@ def plain_text_part(data: bytes, pages: int) -> dict | None:
         return None
 
 
+def question_read_timeout(size: int, pages: int) -> int:
+    # Short handouts usually finish in a few seconds. Allow larger slide decks
+    # more time to render before a fresh reservation is worth trying.
+    if pages <= 16 and size <= 1024**2:
+        return 12
+    if pages <= 40 and size <= 4 * 1024**2:
+        return 18
+    return 30
+
+
 async def question_material(data: bytes, pages: int) -> dict:
     text = await asyncio.to_thread(plain_text_part, data, pages)
     if text is not None:
@@ -365,7 +375,9 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
     }
     if model == 'gemini-3.5-flash-lite':
         body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'minimal'}
-    return validate_quiz(await request_gemini(body,api_key,model,client),pages)
+    response = await request_gemini(body, api_key, model, client,
+                                    read_timeout=question_read_timeout(len(data), pages))
+    return validate_quiz(response, pages)
 
 
 async def grade_answers(answers: list[AnswerSubmission], api_key: str, model: str, client: httpx.AsyncClient) -> dict:

@@ -49,12 +49,12 @@ def test_escape_sends_all_plain_pages_or_keeps_the_original_figures(graphics):
     else:
         assert json.loads(part['text'].split('\n', 1)[1]) == pages
     assert body['generationConfig']['thinkingConfig']['thinkingLevel'] == 'minimal'
-    assert sent[0].extensions['timeout']['read'] <= 35
+    assert sent[0].extensions['timeout']['read'] == 12
 
 
 def test_quiz_stalled_provider_has_shorter_deadline_than_seat_lease():
     def handle(request):
-        assert request.extensions['timeout']['read'] < duel.LEASE
+        assert request.extensions['timeout']['read'] == 12 < duel.LEASE
         raise httpx.ReadTimeout('stalled')
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as c:
@@ -62,6 +62,14 @@ def test_quiz_stalled_provider_has_shorter_deadline_than_seat_lease():
     with pytest.raises(QuizError) as failure:
         asyncio.run(run())
     assert failure.value.code == 'generation_timeout'
+
+
+@pytest.mark.parametrize('pages,size,expected', [(12, 4500, 12), (24, 4500, 18),
+                                                  (4, 2*1024**2, 18), (41, 4500, 30),
+                                                  (2, 5*1024**2, 30)])
+def test_larger_pdf_keeps_time_to_read(pages, size, expected):
+    from quiz import question_read_timeout
+    assert question_read_timeout(size, pages) == expected
 
 
 class Relay(OregonQuiz):
@@ -221,16 +229,41 @@ def test_terminal_escape_error_never_spends_another_call(monkeypatch, code, stat
         assert relay.paths == ['/reserve','/v1/escape/quizzes']
 
 
-def test_full_wait_then_503_cannot_trigger_a_third_long_wait():
+def test_two_short_stalls_can_recover_instead_of_failing_at_the_second(monkeypatch):
+    relay = Relay([(504,'generation_timeout'), (504,'generation_timeout')])
+    monkeypatch.setattr('escape_quiz.GENERATION_RETRY_DELAYS', (0,0))
+    game = local_game(monkeypatch, relay)
+    with game.client:
+        assert submit(game).is_success
+    assert relay.paths == ['/reserve', '/v1/escape/quizzes'] * 3
+
+
+def test_full_wait_then_503_cannot_trigger_a_third_long_wait(monkeypatch):
+    now = [0]
+    monkeypatch.setattr('generation.monotonic', lambda: now[0])
     async def run():
         failures = iter([('generation_timeout',504), ('provider_unavailable',502)])
         async def request():
+            now[0] += 30
             failure = next(failures, None)
             if failure is None:
                 pytest.fail('spent a third generation after a full timeout')
             raise QuizError(failure[0], 'temporary', failure[1])
         with pytest.raises(QuizError, match='try again'):
             await run_request(asyncio.Semaphore(1), request, (0,0), 'try again')
+    asyncio.run(run())
+
+
+def test_slow_combined_attempts_do_not_start_a_third_request(monkeypatch):
+    now = [0]
+    monkeypatch.setattr('generation.monotonic', lambda: now[0])
+    async def run():
+        async def request():
+            now[0] += 18
+            raise QuizError('generation_timeout','timeout',504)
+        with pytest.raises(QuizError, match='try again'):
+            await run_request(asyncio.Semaphore(1), request, (0,0), 'try again')
+        assert now[0] == 36
     asyncio.run(run())
 
 

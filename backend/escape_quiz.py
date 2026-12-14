@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from generation import GENERATION_RETRY_DELAYS, run_request
 from lobby import LobbyClose, read_account
 from progression import RoundReward, reward_database, reward_outbox_path, reward_project
-from quiz import QuizError, question_material, request_gemini, select_pdf_range
+from quiz import QuizError, question_material, question_read_timeout, request_gemini, select_pdf_range
 
 Difficulty = Literal['easy', 'medium', 'hard', 'timeattack']
 COUNTS = {'easy': 5, 'medium': 7, 'hard': 7, 'timeattack': 10}
@@ -83,7 +83,8 @@ async def generate_sheets(pdf, pages, difficulty, settings, client):
     }
     if settings.model == 'gemini-3.5-flash-lite':
         body['generationConfig']['thinkingConfig'] = {'thinkingLevel': 'minimal'}
-    return await request_gemini(body, settings.api_key, settings.model, client)
+    return await request_gemini(body, settings.api_key, settings.model, client,
+                                read_timeout=question_read_timeout(len(pdf), pages))
 
 
 MODES = {'easy': 5, 'medium': 7, 'hard': 7, 'bright': 10, 'dark': 10}
