@@ -3,6 +3,7 @@ import asyncio
 import base64
 import binascii
 import copy
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import hashlib
 import math
@@ -15,7 +16,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from generation import GENERATION_RETRY_DELAYS, run_request
+from generation import run_request
 from hosted_quiz import OregonQuiz
 from lobby import Appearance, Account, LobbyClose, read_account
 from progression import RoundReward
@@ -23,6 +24,9 @@ from quiz import AnswerSubmission, QuizError, select_pdf_range, validate_grades
 
 LIMITS = (15, 30, 60)
 MAX_POINTS = (2, 3, 5)
+# After an overloaded request the relay can route the next reserved attempt
+# to the other free Flash-Lite model. Keep jitter and the same three-call cap.
+GENERATION_RETRY_DELAYS = (.5, 1.5)
 # A longer final pause for a submitted answer survives bursts of Gemini 503s.
 # At most 2 * (3 generation + 4 grading) attempts per duel before manual retries.
 GRADE_RETRY_DELAYS = (1, 3, 12)
@@ -309,6 +313,9 @@ class Duel:
         try:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
+            if isinstance(self.hosted_quiz, OregonQuiz):
+                # Cold starts use neither an AI slot nor the Gemini retry window.
+                await self.hosted_quiz.wait_until_ready()
             async with httpx.AsyncClient() as client:
                 quiz = await self.sheet_request(
                     generate, self.settings.generation_timeout, GENERATION_RETRY_DELAYS,
@@ -469,7 +476,21 @@ class Duel:
 
 def duel_router(settings, account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz=None):
     table = Duel(settings, generator, grader, use_budget, worker, hosted_quiz)
-    router = APIRouter(prefix='/v1/duel')
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        # Expose just the no-argument wake signal to authenticated lobby sockets.
+        if not isinstance(hosted_quiz, OregonQuiz):
+            yield {}
+            return
+        try:
+            yield {'wake_quiz': hosted_quiz.wake_on_entry}
+        finally:
+            if hosted_quiz.waking and not hosted_quiz.waking.done():
+                hosted_quiz.waking.cancel()
+                await asyncio.gather(hosted_quiz.waking, return_exceptions=True)
+
+    router = APIRouter(prefix='/v1/duel', lifespan=lifespan)
     no_store = {'Cache-Control': 'no-store'}
     pdf_parser = asyncio.Semaphore(1)
 

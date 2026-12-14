@@ -8,7 +8,6 @@
     "backend/lobby.py",
     "backend/duel.py",
     "backend/hosted_quiz.py",
-    "backend/generation.py",
     "backend/quiz.py",
     "backend/tests/test_quiz_startup.py",
     "backend/rooms.md"

@@ -200,6 +200,12 @@ class Lobby:
         return [peer.public_state() for peer in sorted(self.members.values(), key=lambda p: p.slot)]
 
 
+def wake_quiz(socket):
+    wake = getattr(socket.state, 'wake_quiz', None)
+    if wake:
+        wake()
+
+
 async def receive_moves(socket: WebSocket, room: Lobby, member: Member):
     window_start = time.monotonic()
     count = 0
@@ -224,7 +230,12 @@ async def receive_moves(socket: WebSocket, room: Lobby, member: Member):
         except ValidationError as exc:
             raise LobbyClose(1008, 'invalid_move') from exc
         if isinstance(payload, Move):
+            previous = member.pose
             room.move(member, payload)
+            # Same space boundary as LobbyAvatars.InSpace. Ignore stale moves.
+            if (member.pose is payload and abs(payload.x - 200) < 50
+                    and (previous is None or abs(previous.x - 200) >= 50)):
+                wake_quiz(socket)
         elif isinstance(payload, Appearance):
             room.change_appearance(member, payload)
         else:
@@ -294,8 +305,11 @@ def lobby_router(account_transport: httpx.AsyncBaseTransport | None = None) -> A
                 account = await read_account(socket.headers.get('authorization', ''), account_transport)
             finally:
                 pending_auth -= 1
+            before = len(room.members)
             member = room.join(account)
             try:
+                if before == 1 and len(room.members) == 2:
+                    wake_quiz(socket)
                 await serve_member(socket, room, member, account_transport)
             finally:
                 room.leave(member)
