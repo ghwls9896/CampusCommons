@@ -227,7 +227,7 @@ namespace CampusCommons.Multiplayer
 
         internal Transform QuizSeatVisual(Vector3 seat, string nickname) => avatars.SeatedVisual(seat, nickname);
 
-        internal void DrawVisibleNameplates(Action<Vector2, string, int> draw)
+        internal void DrawVisibleNameplates(Action<Vector2, string, int, string> draw)
         {
             if (visiting && selfId != null && InSharedSpace())
                 avatars.DrawVisibleNameplates(Camera.main, draw);

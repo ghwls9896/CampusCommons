@@ -17,6 +17,7 @@ namespace CampusCommons.Webcam
         Transform actor;
         Seat seat;
         string selected;
+        internal string Activity => seat && seat.isActiveAndEnabled ? selected : null;
         GameObject props, notebook, pen, laptop, phone, screen;
         Material screenMaterial;
         Transform simpleHead, simpleBody, simpleLeft, simpleRight;
