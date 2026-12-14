@@ -442,7 +442,9 @@ async def generate_quiz(data: bytes, pages: int, api_key: str, model: str,
         'systemInstruction': {'parts': [{'text': instructions}]},
         'contents': [{'role': 'user', 'parts': [
             material,
-            {'text': f'이 PDF는 총 {pages}페이지입니다. 레벨 1, 2, 3 문제를 각 하나씩 생성하세요.'},
+            {'text': f'{pages}쪽 자료입니다. 자료가 영어여도 질문·보기·모범답안은 한국어로 쓰세요. '
+                     '전문 용어는 원문 허용. 1단계는 같은 종류의 짧은 보기 4개 중 첫 보기만 정답으로, '
+                     '질문이 요구한 용어나 수치를 정확히 답하세요. 2, 3단계는 답 하나씩. quote는 원문 그대로.'},
         ]}],
         'generationConfig': {
             'maxOutputTokens': 12000,

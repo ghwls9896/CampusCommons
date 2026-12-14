@@ -5,6 +5,7 @@
   "branch": "codex/cc-138-quiz-fast",
   "issue": "https://github.com/ghwls9896/CampusCommons/issues/138",
   "scope": [
+    "backend/app.py",
     "backend/quiz.py",
     "backend/duel.py",
     "backend/escape_quiz.py",
@@ -13,7 +14,7 @@
     "backend/tests/test_fast_questions.py",
     "backend/rooms.md"
   ],
-  "shared_files": [],
+  "shared_files": ["backend/app.py"],
   "depends_on": [
     "#129",
     "#136"
