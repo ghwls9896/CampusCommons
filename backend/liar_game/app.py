@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, PdfReadError
 
-from . import model_topics
+from . import model_topics, source_hints
 
 app = FastAPI(title="CampusCommons Unity Liar Game", openapi_url=None)
 MAX_SELECTED_PAGES = 1000
@@ -656,6 +656,7 @@ CASUAL_CLUE_PATTERN = r'^[^"\\\r\n.!?。！？…]{8,72}(거야|야|거든|지|�
 LOGGER = logging.getLogger("uvicorn.error")
 MAX_DIALOGUE_ATTEMPTS = 3
 DIALOGUE_BUDGET_SECONDS = 165
+CITED_DIALOGUE_SECONDS = 18
 
 
 def clue_issue(clue, answer_pattern):
@@ -819,21 +820,27 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
         )
 
     isolated = config[2] == "gemma-4-E4B-it"
+    first_gemma_turn = isolated and not previous
+    recovery = None
+    if first_gemma_turn:
+        recovery = source_hints.recover((concept, liar_concept), (source_a, source_b), liar, answer_pattern)
+        if recovery:
+            quotes = {k: recovery[k] for k in clue_keys}
+            if find_clue_issues(quotes, answer_pattern) or len({clue_key(t) for t in quotes.values()}) != 6:
+                recovery = None
+    # An auto-selected pair has already paid the cold-start cost. Only limit the remaining
+    # warm calls when a complete, checked, source-only turn can be served instead.
+    budget = CITED_DIALOGUE_SECONDS if recovery else DIALOGUE_BUDGET_SECONDS
+    fallback_now = False
 
-    def draft_groups(keys, repair):
-        if not keys:
-            return []
+    def draft_groups(keys):
         if not isolated:
-            return [keys]
-        # Each speaker sees only the evidence for their concept. After a partial failure
-        # retry each missing speaker separately, without replacing approved neighbours.
-        speakers = [k for k in keys if k in clue_keys]
-        if repair:
-            groups = [[k] for k in speakers]
-        else:
-            minority = str(liar + 1)
-            groups = [[k for k in speakers if k != minority], [k for k in speakers if k == minority]]
-        groups.append([k for k in keys if k not in clue_keys])
+            return [keys] if keys else []
+        # Keep each role isolated on retries too. Do not serialize one request per NPC.
+        minority = str(liar + 1)
+        groups = [[k for k in keys if k in clue_keys and k != minority],
+                  [k for k in keys if k == minority],
+                  [k for k in keys if k not in clue_keys]]
         return [group for group in groups if group]
 
     def speaker_prompt(keys, retry):
@@ -856,12 +863,16 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                   "가능하면 서로 다른 단서를 골라. 위 번호를 키로 하고 대사만 값으로 적은 JSON 객체를 반환해.")
 
     def ask(keys, *, candidates=None, retry=None):
+        nonlocal fallback_now
         if stop is not None and stop.is_set():
             raise ExtraCancelled()
+        if fallback_now:
+            return None
         review = candidates is not None
         stage = "review" if review else "generate"
-        remaining = DIALOGUE_BUDGET_SECONDS - (perf_counter() - started)
+        remaining = budget - (perf_counter() - started)
         if remaining <= 0:
+            fallback_now = bool(recovery)
             report(stage, "deadline", keys)
             return None
         if isolated and not review and keys[0] in clue_keys:
@@ -891,19 +902,25 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
             return None
         except urllib.error.HTTPError as error:
             report(stage, f"model_http_{error.code}", keys)
-            raise
+            if not recovery or error.code not in (502, 503, 504):
+                raise
+            fallback_now = True
+            return None
         except OSError as error:
             report(stage, "timeout" if isinstance(error, TimeoutError) else "model_connection", keys)
-            raise
+            if not recovery:
+                raise
+            fallback_now = True
+            return None
         LOGGER.info("[LiarGame] dialogue=%s phase=%s elapsed=%.2fs fields=%s", request, stage,
                     perf_counter() - before, ",".join(keys))
         return reply
 
-    for attempt in range(MAX_DIALOGUE_ATTEMPTS):
-        if perf_counter() - started >= DIALOGUE_BUDGET_SECONDS:
+    for attempt in range(2 if first_gemma_turn else MAX_DIALOGUE_ATTEMPTS):
+        if not recovery and perf_counter() - started >= budget:
             break
         missing = [key for key in tasks if key not in confirmed and key not in pending_review]
-        for group in draft_groups(missing, repair=attempt > 0):
+        for group in draft_groups(missing):
             draft = ask(group, retry={key: feedback[key] for key in group if key in feedback})
             if draft is not None:
                 for key in group:
@@ -958,6 +975,16 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
                     else:
                         confirmed[key] = text
 
+        if recovery and len(confirmed) < len(tasks):
+            missing_speech = set(clue_keys) - confirmed.keys()
+            # Preserve a complete approved script. If speech has to be replaced, use
+            # citations for *all* speakers so the style cannot identify the liar.
+            if fallback_now or attempt or not missing_speech or len(missing_speech) > len(clue_keys) // 2:
+                if missing_speech:
+                    confirmed.update(quotes)
+                for k in COMPARISON_KEYS:
+                    confirmed.setdefault(k, recovery[k])
+                LOGGER.info("[LiarGame] dialogue=%s recovery=source_quotes", request)
         if len(confirmed) == len(tasks):
             LOGGER.info("[LiarGame] dialogue=%s outcome=ready elapsed=%.2fs", request, perf_counter() - started)
             return [{"speaker": i, "round": 2 if previous else 1, "text": confirmed[key]} for i, key in enumerate(clue_keys)], {
@@ -966,7 +993,7 @@ def prepare_dialogue(config, concept, liar_concept, source_a, source_b, liar, an
 
     unconfirmed = [key for key in tasks if key not in confirmed]
     report("round", "validation_exhausted", unconfirmed)
-    raise HTTPException(502, "여섯 발언과 개념 해설을 검증하지 못했어요. PDF에 근거가 충분한 두 제시어로 다시 시도해 주세요.")
+    raise HTTPException(502, "두 개념을 구분할 단서가 부족해요. 정의나 예시가 있는 페이지를 더 포함해 주세요.")
 
 
 
@@ -1119,8 +1146,8 @@ def start(r: StartRequest):
         with uploaded.lock:
             uploaded.game = game
     except (OSError, KeyError, TypeError, IndexError) as exc:
-        print(f"[LiarGame] model connection failed: {type(exc).__name__}", flush=True)
-        raise HTTPException(502, 'AI 서버에서 응답을 받지 못했어요. 모델 서버를 확인하고 다시 시도해 주세요.') from exc
+        LOGGER.warning("[LiarGame] model request failed type=%s status=%s", type(exc).__name__, getattr(exc, 'code', '-'))
+        raise HTTPException(502, '발언 생성 서버의 응답이 늦어졌어요. 잠시 후 다시 시도해 주세요.') from exc
     finally:
         with uploaded.lock:
             uploaded.preparing = False

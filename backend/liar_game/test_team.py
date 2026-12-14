@@ -290,7 +290,7 @@ def test_gemma_malformed_group_and_failed_review_only_retry_the_affected_speaker
     with patch.object(game, 'dialogue_model_call', side_effect=respond):
         lines, _ = game.prepare_dialogue(('url', 'key', 'gemma-4-E4B-it'), 'Stack', 'Queue',
                                          'Stack shared-only', 'Queue other-only', 2, re.compile('Stack|Queue'))
-    assert calls == ['12456', '3', '1', '4', '5', '6']
+    assert calls == ['12456', '3', '1456']
     assert reviews[1] == set('1456')
     assert [line['text'] for line in lines] == list(sample_clues().values())
 
