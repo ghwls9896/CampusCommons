@@ -93,6 +93,43 @@ func covers(_ window: StudyWindow) -> [CGRect]? {
     }
 }
 
+// A web paper often has only its title in CGWindowName. Read the address
+// area separately so small Latin text survives a dense, multilingual page.
+func articleHeader(_ image: CGImage) -> String? {
+    let header = VNRecognizeTextRequest()
+    header.regionOfInterest = CGRect(x: 0, y: 0.80, width: 1, height: 0.20)
+    header.minimumTextHeight = 0.003
+    header.recognitionLevel = .accurate
+    header.recognitionLanguages = ["en-US"]
+    header.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: image).perform([header])
+    for result in header.results ?? [] {
+        guard let line = result.topCandidates(1).first?.string else { continue }
+        let compact = line.lowercased().filter { !$0.isWhitespace }
+        if compact.range(of: #"^(?:https?://)?(?:www\.)?arx[i1l]v[.,]org/(?:htm[l1i]|pdf|abs)/\d{4}[.,]\d{4,5}"#,
+                         options: .regularExpression) != nil || compact == "arxiv.org" {
+            return compact
+        }
+    }
+    return nil
+}
+
+func visibleText(_ image: CGImage, app: String) -> String {
+    let browser = #"chrome|chromium|safari|firefox|msedge|microsoftedge|brave|thebrowser|whale|opera|vivaldi|browser"#
+    if app.lowercased().range(of: browser, options: .regularExpression) != nil,
+       let address = articleHeader(image) {
+        return address
+    }
+    let recognition = VNRecognizeTextRequest()
+    recognition.usesLanguageCorrection = false
+    recognition.minimumTextHeight = 0.005
+    recognition.recognitionLevel = .accurate
+    recognition.recognitionLanguages = ["ko-KR", "en-US"]
+    try? VNImageRequestHandler(cgImage: image).perform([recognition])
+    return (recognition.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
+        .compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
 func capture(_ foreground: StudyWindow) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     guard let display = content.displays.first(where: { $0.displayID == foreground.display }),
@@ -107,7 +144,8 @@ func capture(_ foreground: StudyWindow) async throws {
     let filter = SCContentFilter(display: display, including: [target])
     let config = SCStreamConfiguration()
     config.sourceRect = visible.offsetBy(dx: -monitor.minX, dy: -monitor.minY)
-    let scale = min(CGFloat(filter.pointPixelScale), 1280 / max(visible.width, visible.height))
+    // Preserve small print for on-device OCR. Only the reduced image goes to QEV.
+    let scale = min(CGFloat(filter.pointPixelScale), 1920 / max(visible.width, visible.height))
     config.width = max(1, Int(visible.width * scale))
     config.height = max(1, Int(visible.height * scale))
     config.showsCursor = false
@@ -135,66 +173,28 @@ func capture(_ foreground: StudyWindow) async throws {
         guard let masked = canvas.makeImage() else { try output([:]); return }
         image = masked
     }
-    let recognition = VNRecognizeTextRequest()
-    recognition.usesLanguageCorrection = false
-    recognition.recognitionLevel = .accurate
-    recognition.recognitionLanguages = ["ko-KR", "en-US"]
-    try? VNImageRequestHandler(cgImage: image).perform([recognition])
-    let words = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    let words = visibleText(image, app: foreground.app)
+    let shrink = 1280.0 / Double(max(image.width, image.height))
+    if shrink < 1 {
+        guard let reduced = CGContext(data: nil, width: max(1, Int(Double(image.width) * shrink)),
+            height: max(1, Int(Double(image.height) * shrink)), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            try output([:])
+            return
+        }
+        reduced.interpolationQuality = .high
+        reduced.draw(image, in: CGRect(x: 0, y: 0, width: reduced.width, height: reduced.height))
+        guard let resized = reduced.makeImage() else { try output([:]); return }
+        image = resized
+    }
     let jpeg = NSBitmapImageRep(cgImage: image).representation(
         using: .jpeg, properties: [.compressionFactor: 0.85])
     try output(["image": jpeg?.base64EncodedString() ?? "", "words": String(words.prefix(4000))])
 }
 
-// Return only foreground presence and positive evidence of open eyes.
-// Missing landmarks (glasses, side view, bent head) do not imply sleep.
-func cameraEvidence() throws {
-    let data = FileHandle.standardInput.readDataToEndOfFile()
-    guard data.count <= 2 * 1024 * 1024,
-          let bitmap = NSBitmapImageRep(data: data), let image = bitmap.cgImage else {
-        try output([:])
-        return
-    }
-    let people = VNDetectHumanRectanglesRequest()
-    people.upperBodyOnly = true
-    let faces = VNDetectFaceLandmarksRequest()
-    try VNImageRequestHandler(cgImage: image).perform([people, faces])
-    let face = (faces.results ?? []).filter {
-        $0.confidence >= 0.55 && $0.boundingBox.height >= 0.15
-    }.max { $0.boundingBox.height < $1.boundingBox.height }
-    var person = face != nil || (people.results ?? []).contains {
-        $0.confidence >= 0.45 && $0.boundingBox.width * $0.boundingBox.height >= 0.07
-    }
-    if !person {
-        let hands = VNDetectHumanHandPoseRequest()
-        hands.maximumHandCount = 1
-        try? VNImageRequestHandler(cgImage: image).perform([hands])
-        if let hand = hands.results?.first, let points = try? hand.recognizedPoints(.all) {
-            person = points.values.filter { $0.confidence >= 0.5 }.count >= 6
-        }
-    }
-    func openEye(_ region: VNFaceLandmarkRegion2D?) -> Bool {
-        guard let eye = region, let face = face else { return false }
-        let points = eye.normalizedPoints.map {
-            CGPoint(x: $0.x * face.boundingBox.width * CGFloat(image.width),
-                    y: $0.y * face.boundingBox.height * CGFloat(image.height))
-        }
-        guard let left = points.min(by: { $0.x < $1.x }),
-              let right = points.max(by: { $0.x < $1.x }) else { return false }
-        let dx = right.x - left.x, dy = right.y - left.y
-        guard dx >= 9 else { return false }
-        let offsets = points.map { ($0.y - left.y) * dx - ($0.x - left.x) * dy }
-        return ((offsets.max() ?? 0) - (offsets.min() ?? 0)) / (dx * dx + dy * dy) >= 0.22
-    }
-    let awake = openEye(face?.landmarks?.leftEye) && openEye(face?.landmarks?.rightEye)
-    try output(["person": person, "eyesOpen": awake])
-}
-
 do {
     let arguments = CommandLine.arguments
     switch arguments.dropFirst().first {
-    case "camera":
-        try cameraEvidence()
     case "permission":
         try output(["permitted": CGPreflightScreenCaptureAccess()])
     case "active":

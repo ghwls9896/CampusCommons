@@ -13,13 +13,55 @@ import threading
 
 from qev_backend import QEVBackend
 from desktop_capture import desktop_provider
-from screen_study import ScreenStudy, combine
+from screen_study import ScreenStudy, attentive_scores, combine
 
 ROOT = Path(__file__).resolve().parent
 
 
-def configure(server, backend, model_label, *, unity=False, desktop=None, auto_screen=False):
+class StartingModel(QEVBackend):
+    """Native camera evidence is available before the larger model is loaded."""
+    mode = 'fast'
+    device = 'local'
+    model_label = 'Vision'
+    warming = True
+
+    def __init__(self):
+        self.phone_detector = None
+
+    def classify_pose(self, data, *, hints):
+        if not hints or not hints.get('person'):
+            return dict(ok=True, mode=self.mode, observed=False, warming=True)
+        scores = dict(paper=0., screen=1., phone=0., other=0., away=0., drowsy=0.)
+        return dict(mode=self.mode, state='screen', probabilities=scores, provisional=True)
+
+    def classify_screen(self, image, **kwargs):
+        from screen_study import paper_evidence
+        return 'study' if paper_evidence(kwargs['title'], kwargs['words']) else 'unknown'
+
+
+def load_in_background(server, loader, progress):
+    def prepare():
+        try:
+            full = loader()
+            progress('prime')
+            full.prime_camera()
+            # Switch at a frame boundary so both checks see the same model.
+            with server.busy:
+                server.backend = full
+                server.camera_probe = full.camera_precheck
+            progress('model_ready')
+        except Exception as error:
+            print('STUDY_ERROR exception ' + type(error).__name__, flush=True)
+            server.model_failed = True
+    thread = threading.Thread(target=prepare, name='study-model-loader', daemon=True)
+    thread.start()
+    return thread
+
+
+def configure(server, backend, model_label, *, unity=False, desktop=None, auto_screen=False, camera_probe=None):
     server.backend = backend
+    server.model_failed = False
+    server.camera_probe = camera_probe
     server.origin = f'http://127.0.0.1:{server.server_port}'
     server.token = os.environ.get('QEV_SESSION_TOKEN') or secrets.token_urlsafe(32)
     server.model_label = model_label
@@ -29,7 +71,7 @@ def configure(server, backend, model_label, *, unity=False, desktop=None, auto_s
     server.auto_screen = unity and auto_screen
 
     def classify_screen(image, title, words):
-        return backend.classify_screen(image, model_lock=server.model_lock, title=title, words=words)
+        return server.backend.classify_screen(image, model_lock=server.model_lock, title=title, words=words)
 
     server.screen = ScreenStudy(desktop, classify_screen, int(os.environ.get('QEV_PARENT_PID') or 0)) if desktop else None
     if server.screen and server.auto_screen and desktop.permitted():
@@ -80,7 +122,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/config':
             return self.send(200, {'interval_ms': 250 if self.server.unity else 1000, 'mode': getattr(self.server.backend, 'mode', 'fast'),
                                    'device': self.server.backend.device,
-                                   'study_protocol': 14 if self.server.unity else 0,
+                                   'study_protocol': 18 if self.server.unity else 0,
+                                   'model_ready': not isinstance(self.server.backend, StartingModel),
                                    'screen_capture': self.server.screen is not None,
                                    'screen_enabled': bool(self.server.screen and self.server.screen.enabled),
                                    'model': self.server.model_label})
@@ -101,11 +144,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.screen_permission()
         if self.server.unity and self.path == '/api/study-window':
             screen = self.server.screen
-            revision, evidence = screen.preview() if screen else (0, 'unknown')
-            return self.send(200, {'ok': True, 'window_revision': revision, 'screen': evidence})
+            if screen and self.server.auto_screen:
+                screen.refresh_permission(force=self.headers.get('X-Check-Screen-Permission') == '1')
+            revision, evidence, document = screen.preview_source() if screen else (0, 'unknown', False)
+            return self.send(200, {'ok': True, 'window_revision': revision, 'screen': evidence,
+                                   'document': document,
+                                   'screen_capture': screen is not None,
+                                   'screen_enabled': bool(screen and screen.enabled)})
         expected = '/api/study-frame' if self.server.unity else '/api/infer'
         if self.path != expected:
             return self.fail(404, '찾을 수 없습니다.')
+        if self.server.model_failed:
+            return self.fail(503, '로컬 모델을 불러오지 못했습니다. 다시 시도해 주세요.')
         if self.headers.get('Content-Type') != 'image/jpeg' or self.headers.get('Transfer-Encoding'):
             return self.fail(400, 'JPEG 사진만 지원합니다.')
         try:
@@ -124,33 +174,57 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.unity:
                 screen = self.server.screen
                 lobby = self.headers.get('X-Unity-Focused') == '1'
-                # A grant in System Settings can arrive after the model is ready.
-                # This check is silent. Only the foreground game requests OS permission.
-                if not lobby and screen and self.server.auto_screen and not screen.enabled and screen.desktop.permitted():
-                    screen.enable()
-                window, revision = screen.foreground() if screen else (None, 0)
-                if window:
-                    # Native foreground identity is authoritative even if Unity's focus event is late.
-                    lobby = window.pid == screen.game_pid
-                with self.server.model_lock:
+                # Presence checks need no GPU, active-window grant, or screen result.
+                probe = self.server.camera_probe
+                hints, camera = probe(data) if probe else (None, None)
+                window, revision = None, screen.revision if screen else 0
+                if camera is None:
+                    if not lobby and screen and self.server.auto_screen:
+                        screen.refresh_permission(force=not screen.enabled)
+                    if screen:
+                        window, revision = screen.foreground()
+                        if window:
+                            # Native focus can change before Unity's focus event.
+                            lobby = window.pid == screen.game_pid
                     if screen and window and not lobby:
-                        # The worker can capture and OCR while the camera owns the model.
                         screen.observe(window, just_sampled=True)
-                    camera = self.server.backend.classify_pose(data)
+                    with self.server.model_lock:
+                        camera = (self.server.backend.classify_pose(data, hints=hints) if probe
+                                  else self.server.backend.classify_pose(data))
                 result = {'ok': True, 'mode': camera['mode']}
                 if camera.get('observed', True):
                     scores = camera['probabilities']
                     evidence = 'lobby' if lobby else 'unknown'
-                    if not lobby and screen and camera['state'] in ('paper', 'screen') and scores['paper'] <= .5:
-                        evidence = screen.result_for(window)
-                    result['screen_engaged'] = camera['state'] in ('paper', 'screen') and scores['paper'] <= .5 and scores['paper'] + scores['screen'] >= .75
-                    result['camera_only'] = camera['state'] not in ('paper', 'screen') or scores['paper'] > .5
+                    source = ''
+                    if not lobby and screen and hints and hints.get('person'):
+                        scores = attentive_scores(scores, hints.get('eyesOpen'))
+                    uses_screen = max(scores, key=scores.get) in ('paper', 'screen') and scores['paper'] <= .5
+                    # A laptop's own screen is outside its webcam's field of view.
+                    if not lobby and screen and (uses_screen or camera['state'] == 'other'):
+                        evidence, source = screen.result_for(window, with_reason=True)
+                        if (evidence == 'study' and source == 'document'
+                                and camera['state'] in ('other', 'screen', 'paper')
+                                and (not hints or hints.get('person') is not False or uses_screen)):
+                            scores = dict(paper=0., screen=1., phone=0., other=0., away=0., drowsy=0.)
+                            uses_screen = True
+                        elif not uses_screen:
+                            evidence = 'unknown'
+                    # Only credit native-only reading with a verified article,
+                    # open eyes and no hand/device candidates during model startup.
+                    reading = (source == 'document' and evidence == 'study' and hints and
+                               hints.get('eyesOpen') and not hints.get('hand'))
+                    result['provisional'] = bool(camera.get('provisional') and not reading)
+                    result['screen_engaged'] = uses_screen and scores['paper'] + scores['screen'] >= .65
+                    result['camera_only'] = not uses_screen
                     result.update(combine(scores, evidence))
+                    result['camera_confirmed'] = (camera.get('camera_confirmed') is True and
+                        result.get('state') in ('phone', 'away') and result['state'] == camera['state'])
                     if not result['observed']:
                         result['reason'] = screen.reason if screen else 'screen_unsupported'
                 else:
-                    result.update(observed=False, screen='unknown', reason='camera_unreadable')
-                if screen and not lobby and result.get('screen_engaged') and screen.revision != revision:
+                    result.update(observed=False, screen='unknown',
+                                  reason='model_warming' if camera.get('warming') else 'camera_unreadable')
+                if screen and not lobby and result.get('camera_only') is False and screen.revision != revision:
                     result = {'ok': True, 'mode': camera['mode'], 'observed': False, 'screen_engaged': True,
                               'screen': 'unknown', 'reason': 'screen_analyzing'}
                 result['window_revision'] = revision
@@ -169,9 +243,7 @@ class Handler(BaseHTTPRequestHandler):
         if screen is None:
             return self.fail(404, '이 기기에서 화면 분석을 사용할 수 없습니다.')
         try:
-            if screen.desktop.permitted():
-                screen.enable()
-            return self.send(200, {'ok': True, 'enabled': screen.enabled})
+            return self.send(200, {'ok': True, 'enabled': screen.refresh_permission(force=True)})
         except (OSError, ValueError):
             return self.fail(400, '화면 기록 권한을 확인하지 못했습니다.')
 
@@ -219,8 +291,11 @@ def main():
     progress('python')
     start_parent_watchdog()
     print(f'Loading QEV-0.8B {args.mode} (local files only)…', flush=True)
-    backend = QEVBackend.load(args.model_dir, args.cache_dir, args.device, args.mode, progress=progress)
-    if args.unity_study and os.environ.get('CAMPUS_QEV_PRIME_CAMERA') == '1':
+    def load_model():
+        return QEVBackend.load(args.model_dir, args.cache_dir, args.device, args.mode, progress=progress)
+    early = args.unity_study and sys.platform == 'darwin'
+    backend = StartingModel() if early else load_model()
+    if not early and args.unity_study and os.environ.get('CAMPUS_QEV_PRIME_CAMERA') == '1':
         progress('prime')
         backend.prime_camera()
     progress('bind')
@@ -229,9 +304,13 @@ def main():
     progress('capture')
     desktop = desktop_provider() if args.unity_study else None
     configure(server, backend, f'{backend.model_label} · {mode_label} · 1초 간격',
-              unity=args.unity_study, desktop=desktop, auto_screen=args.auto_screen)
+              unity=args.unity_study, desktop=desktop, auto_screen=args.auto_screen,
+              camera_probe=backend.camera_precheck)
     progress('listening')
-    print(f'Model ready: {backend.mode} / {backend.device}', flush=True)
+    if early:
+        load_in_background(server, load_model, progress)
+    else:
+        print(f'Model ready: {backend.mode} / {backend.device}', flush=True)
     print(f'Webcam test: {server.origin} (camera starts only after your click)', flush=True)
     try:
         with server.screen or nullcontext():

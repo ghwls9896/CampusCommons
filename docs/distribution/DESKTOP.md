@@ -35,6 +35,8 @@ Windows 팀원은 [검토·실행 순서](WINDOWS_TEAM.md)를 먼저 확인하�
 
 Mac 빌드 PC는 macOS 15 이상을 지원하는 Apple Swift 도구 모음이 필요합니다. 기존 에디터 개발용 QEV 설치는 `python3.12 Tools/webcam/install_runtime.py --app-only`로 앱과 캡처 도구를 갱신할 수 있습니다.
 
+처음 설치하거나 빌드할 때 PyTorch 공식 저장소에서 TorchVision의 Faster R-CNN MobileNetV3 Large FPN 가중치(약 74 MiB)를 받아 SHA-256을 확인합니다. 게임은 이 파일을 내장해 오프라인으로 실행합니다. 기존 Unity 편집기용 설치는 위 명령으로 갱신해야 새 탐지기를 사용할 수 있습니다.
+
 1. 빌드할 프로젝트에서 위의 Sunbox Import와 **Prepare Sunbox Avatar**를 마칩니다. 빌드 스크립트가 배포용 QEV 패키지를 준비합니다.
 2. `Assets/Account/Resources/AccountConnection.json`의 공개 계정 설정을 확인합니다. Gemini API 키는 서버에서 관리합니다.
 3. 해당 OS에서 실행합니다. Unity에서 이 프로젝트가 열려 있으면 먼저 저장하고 닫습니다.

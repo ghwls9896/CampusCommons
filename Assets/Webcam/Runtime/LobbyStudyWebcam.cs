@@ -29,9 +29,10 @@ namespace CampusCommons.Webcam
         int focusRevision;
         int? windowRevision;
         double screenEngagedAt = double.NegativeInfinity;
+        double presentAt = double.NegativeInfinity;
         const double WebcamEvidenceLifetime = 4;
 #if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
-        const string ScreenRequestKey = "CampusCommons.Study.ScreenPrompt.v1";
+        bool screenPromptAttempted, screenPermissionMissing, hostScreenReady;
         const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
         [System.Runtime.InteropServices.DllImport(CoreGraphics)]
         static extern byte CGPreflightScreenCaptureAccess();
@@ -99,6 +100,9 @@ namespace CampusCommons.Webcam
             IsAvailable=seated;
             MaintainWarmModel();
             if (CanStartFromSeat && failure == null) StartFromSeat();
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            if (IsRunning && focused && !screenPromptAttempted) CheckScreenAccess();
+#endif
             if(IsAvailable && focused && !AccountGate.LobbyOverlayOwnsInput && Input.GetKeyDown(KeyCode.F8))ToggleStudy();
             desktopStatus?.Show(Status);
         }
@@ -107,7 +111,13 @@ namespace CampusCommons.Webcam
             var gate = AccountGate.Instance;
             bool inLobby = player && player.isActiveAndEnabled && player.currentSpace == Portal.Space.Library &&
                 gate && gate.Ready && gate.Session.IsAuthenticated;
-            if (!inLobby)
+            // Load only local weights during login. Capture still requires a seated,
+            // authenticated user and an explicit OS grant.
+            bool atLogin = false;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            atLogin = gate && !gate.Ready && StudyRuntimeBootstrap.Packaged;
+#endif
+            if (!inLobby && !atLogin)
             {
                 ReleaseWarmModel();
                 warmedThisVisit = false;
@@ -119,6 +129,7 @@ namespace CampusCommons.Webcam
 
         void PreloadModel()
         {
+            if (warmModel != null && !warmModel.Alive) ReleaseWarmModel();
             if (warmModel != null || !StudyRuntimeBootstrap.Ready) return;
             warmedThisVisit = true;
             warmModel = new LocalStudyProcess();
@@ -190,11 +201,15 @@ namespace CampusCommons.Webcam
 
         void StopMeasurement(bool keepWarmModel)
         {
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            screenPermissionMissing = false;
+#endif
             if (!keepWarmModel) ReleaseWarmModel();
             if (startup != null) startup.Record("stopped");
             startup = null;
             windowRevision = null;
             screenEngagedAt = double.NegativeInfinity;
+            presentAt = double.NegativeInfinity;
             session.Stop();StudyRecordService.Instance?.Finish();StopAllCoroutines();
             desktopStatus?.Dispose();
             desktopStatus = null;
@@ -249,13 +264,7 @@ namespace CampusCommons.Webcam
                 yield return null;
             }
 #if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
-            // Request in the signed game. The capture helper only checks access.
-            if (CGPreflightScreenCaptureAccess() == 0 && PlayerPrefs.GetInt(ScreenRequestKey) == 0)
-            {
-                PlayerPrefs.SetInt(ScreenRequestKey, 1);
-                PlayerPrefs.Save();
-                CGRequestScreenCaptureAccess();
-            }
+            if (focused) CheckScreenAccess();
 #endif
             Debug.Log("STUDY_CAMERA first_frame seat_ms=" + (int)((Time.realtimeSinceStartupAsDouble - seatedAt) * 1000));
             openingPreview = false;
@@ -263,6 +272,18 @@ namespace CampusCommons.Webcam
             // Seating began in focus. An OS sheet or switching apps may have taken focus.
             BeginStudy(true);
         }
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+        void CheckScreenAccess()
+        {
+            // A previous launch (or another game window) cannot grant this process access.
+            screenPermissionMissing = CGPreflightScreenCaptureAccess() == 0;
+            bool request = screenPermissionMissing && !screenPromptAttempted;
+            screenPromptAttempted = true;
+            if (request) screenPermissionMissing = CGRequestScreenCaptureAccess() == 0;
+            hostScreenReady = !screenPermissionMissing;
+            Debug.Log("STUDY_SCREEN_HOST ready=" + hostScreenReady + " requested=" + request);
+        }
+#endif
         IEnumerator Run(int epoch)
         {
             startup = new StudyStartupDiagnostics($"platform={Application.platform} unity={Application.unityVersion} " +
@@ -372,6 +393,7 @@ namespace CampusCommons.Webcam
                     if (waitSeconds >= (cameraRestarts == 0 ? 4 : 8))
                     {
                         StudyRecordService.Instance?.BreakObservation();
+                        session.ClearCameraActivity();
                         screenEngagedAt = double.NegativeInfinity;
                         if (cameraRestarts >= 2)
                         {
@@ -435,6 +457,7 @@ namespace CampusCommons.Webcam
                 if (transient && local.Alive && ++failedFrames < 3)
                 {
                     records.BreakObservation();
+                    session.ClearCameraActivity();
                     message = PendingMessage("분석 재시도 중");
                     screenEngagedAt = double.NegativeInfinity;
                     yield return new WaitForSecondsRealtime(1);
@@ -458,12 +481,14 @@ namespace CampusCommons.Webcam
         }
         IEnumerator WatchForeground(int epoch)
         {
+            int checkedFocus = -1;
             while (session.Running && session.Epoch == epoch)
             {
                 int focus = focusRevision;
                 windowRequest = new UnityWebRequest(local.Origin + "/api/study-window", "POST");
                 windowRequest.downloadHandler = new DownloadHandlerBuffer();
                 windowRequest.timeout = 2;
+                if (focus != checkedFocus) windowRequest.SetRequestHeader("X-Check-Screen-Permission", "1");
                 windowRequest.SetRequestHeader("X-Study-Overlay", (desktopStatus?.ProcessId ?? 0).ToString());
                 windowRequest.SetRequestHeader("Origin", local.Origin);
                 windowRequest.SetRequestHeader("X-Session-Token", local.Token);
@@ -474,7 +499,22 @@ namespace CampusCommons.Webcam
                     try { evidence = JsonUtility.FromJson<WindowEvidence>(windowRequest.downloadHandler.text); }
                     catch (ArgumentException) { }
                     if (evidence != null && evidence.ok)
-                        ApplyWindowPreview(evidence.window_revision, evidence.screen, epoch);
+                    {
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+                        bool previous = screenPermissionMissing;
+                        screenPermissionMissing = evidence.screen_capture && !evidence.screen_enabled;
+                        if (previous != screenPermissionMissing || checkedFocus != focus)
+                        {
+                            hostScreenReady = CGPreflightScreenCaptureAccess() != 0;
+                            Debug.Log("STUDY_SCREEN_CHECK host=" + hostScreenReady + " capture=" +
+                                evidence.screen_capture + " helper=" + evidence.screen_enabled);
+                        }
+                        if (evidence.screen_enabled && message == "화면 분석 권한 필요")
+                            message = "새 화면 분석 중";
+#endif
+                        checkedFocus = focus;
+                        ApplyWindowPreview(evidence.window_revision, evidence.screen, evidence.document, epoch);
+                    }
                 }
                 windowRequest.Dispose();
                 windowRequest = null;
@@ -487,15 +527,20 @@ namespace CampusCommons.Webcam
         {
             if (windowRevision.HasValue && revision < windowRevision.Value) return false;
             if (windowRevision.HasValue && revision != windowRevision.Value)
+            {
+                session.WindowChanged();
+                message = "";
                 StudyRecordService.Instance?.Tracker?.WindowChanged();
+            }
             windowRevision = revision;
             return true;
         }
 
-        void ApplyWindowPreview(int revision, string evidence, int epoch)
+        void ApplyWindowPreview(int revision, string evidence, bool document, int epoch)
         {
+            double lastEvidence = document ? presentAt : screenEngagedAt;
             if (!AcceptWindowRevision(revision) ||
-                Time.realtimeSinceStartupAsDouble - screenEngagedAt > WebcamEvidenceLifetime) return;
+                Time.realtimeSinceStartupAsDouble - lastEvidence > WebcamEvidenceLifetime) return;
             string state = evidence == "other" ? "other" : evidence == "study" ? "studying" : null;
             // Only a fresh paired webcam frame may advance the record.
             if (state != null && Present(epoch, state)) message = "";
@@ -503,7 +548,7 @@ namespace CampusCommons.Webcam
 
         bool Present(int epoch, string state)
         {
-            bool first = !session.HasDecision;
+            bool first = !session.HasPresented;
             if (!session.Apply(epoch, state)) return false;
             if (first)
                 Debug.Log("STUDY_FIRST_DECISION seat_ms=" + (int)((Time.realtimeSinceStartupAsDouble - seatedAt) * 1000));
@@ -512,6 +557,10 @@ namespace CampusCommons.Webcam
 
         void ApplyCameraAcrossWindow(Decision observation, double captured, int epoch)
         {
+            // A recent, independently verified device remains valid across an app
+            // switch. Never carry an unverified pose guess to the new window.
+            if (observation.state == "phone" && (!observation.camera_confirmed ||
+                Time.realtimeSinceStartupAsDouble - captured > 1.5)) return;
             if (observation.screen_engaged) screenEngagedAt = captured;
             else if (observation.camera_only || observation.reason == "camera_unreadable")
                 screenEngagedAt = double.NegativeInfinity;
@@ -519,7 +568,7 @@ namespace CampusCommons.Webcam
                 Time.realtimeSinceStartupAsDouble - captured > WebcamEvidenceLifetime ||
                 ValidatedState(observation) == null) return;
             var p = observation.probabilities;
-            if ((observation.state == "phone" && p.phone >= .75f) ||
+            if ((observation.state == "phone" && p.phone >= .80f) ||
                 (observation.state == "away" && p.away >= .75f) ||
                 (observation.state == "studying" && p.studying >= .85f) ||
                 (observation.state == "other" && p.other >= .85f))
@@ -565,13 +614,17 @@ namespace CampusCommons.Webcam
                 return true;
             }
             screenEngagedAt = decision.screen_engaged ? captured : double.NegativeInfinity;
+            presentAt = decision.observed && (decision.state == "other" || decision.state == "studying")
+                ? captured : double.NegativeInfinity;
             if (!decision.observed)
             {
                 // Unity can instantiate missing nested JSON objects. Use the wire status fields.
                 if (decision.screen != "unknown" || !string.IsNullOrEmpty(decision.state)) return false;
                 records.BreakObservation();
+                session.ClearCameraActivity();
                 switch (decision.reason)
                 {
+                    case "model_warming": message = "카메라로 자세 확인 중"; break;
                     case "camera_unreadable": message = "카메라 영상 확인 필요"; break;
                     case "screen_unsupported": message = "화면 캡처를 사용할 수 없음"; break;
                     case "screen_permission": message = "화면 분석 권한 필요"; break;
@@ -586,11 +639,23 @@ namespace CampusCommons.Webcam
                 return true;
             }
             if (ValidatedState(decision) == null) return false;
+            if (decision.provisional)
+            {
+                // Early presence is useful for the overlay. Uncertain frames must
+                // not add to the study record before the full camera model is ready.
+                records.BreakObservation();
+                if (!Present(epoch, decision.state)) return false;
+                message = "";
+                return true;
+            }
             var p = decision.probabilities;
             bool screenAgrees = (decision.screen == "study" && decision.state == "studying") ||
                 (decision.screen == "other" && decision.state == "other");
-            records.Observe(captured, new double[] { p.studying, p.phone, p.other, p.away, p.drowsy }, screenAgrees);
+            bool verified = decision.camera_only && decision.camera_confirmed &&
+                (decision.state == "phone" || decision.state == "away");
+            records.Observe(captured, new double[] { p.studying, p.phone, p.other, p.away, p.drowsy }, screenAgrees, verified);
             var stable = records.Tracker?.Label;
+            if (stable != "phone" && stable != "away") session.ClearCameraActivity();
             // The first strong, valid observation can be displayed before the timer confirms a study interval.
             if (stable == null && !session.HasDecision &&
                 ((decision.state == "studying" && p.studying >= .65f) ||
@@ -614,8 +679,8 @@ namespace CampusCommons.Webcam
         }
         [Serializable] class Config{public string mode;public int interval_ms, study_protocol;public bool screen_enabled;}
         [Serializable] class Scores{public float studying,phone,other,away,drowsy;}
-        [Serializable] class WindowEvidence{public bool ok; public int window_revision; public string screen;}
-        [Serializable] class Decision{public bool ok,observed,screen_engaged,camera_only;public int window_revision;public string state,mode,screen,reason;public Scores probabilities;}
+        [Serializable] class WindowEvidence{public bool ok,screen_capture,screen_enabled,document; public int window_revision; public string screen;}
+        [Serializable] class Decision{public bool ok,observed,screen_engaged,camera_only,camera_confirmed,provisional;public int window_revision;public string state,mode,screen,reason;public Scores probabilities;}
         string PendingMessage(string initialMessage) =>
             session.HasDecision ? "" : initialMessage;
 
@@ -627,6 +692,7 @@ namespace CampusCommons.Webcam
             session.DiscardFrame();
             if (session.Running)
             {
+                session.WindowChanged();
                 StudyRecordService.Instance?.Tracker?.WindowChanged();
                 message = PendingMessage(value ? "웹캠 분석 중" : "새 화면 분석 중");
             }
@@ -678,8 +744,12 @@ namespace CampusCommons.Webcam
             GUI.Label(rect, content, timerText);
 
             string notice = failure ?? (openingPreview ? "웹캠 · 활성 창의 보이는 영역 자동 분석\n" + message : player && player.IsFirstPerson ? StatusFor(player) : null);
-            if (message == "화면 분석 권한 필요")
-                notice = "시스템 설정에서 화면 기록을 허용해 주세요. 이미 켜져 있으면 CampusCommons를 다시 열어 주세요.";
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            if (screenPermissionMissing && IsRunning && session.Activity != "phone" && session.Activity != "away")
+                notice = hostScreenReady
+                    ? "화면 기록이 허용됐습니다. 화면 분석을 시작하려면 게임을 다시 열어 주세요."
+                    : "화면 기록 설정에서 현재 게임을 허용해 주세요.\n이미 허용했다면 게임을 완전히 종료한 뒤 다시 열어 주세요.";
+#endif
             if (notice == null) return;
             content.text = notice;
             width = Mathf.Min(460, space);
@@ -717,6 +787,15 @@ namespace CampusCommons.Webcam
                     x += width + gap;
                 }
             }
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX
+            if (IsRunning && screenPermissionMissing && !waiting && failure == null)
+            {
+                width = (width - gap) * .5f;
+                if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "화면 기록 설정", button))
+                    Application.OpenURL("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                x += width + gap;
+            }
+#endif
             if (GUI.Button(new Rect(x, buttonY, width, buttonHeight), "일어나기", button))
                 EndStudy();
         }
