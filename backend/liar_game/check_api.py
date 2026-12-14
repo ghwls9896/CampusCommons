@@ -553,7 +553,8 @@ class UnityApiChecks(unittest.TestCase):
         body = {"session_id": token, "first_concept": "Stack", "second_concept": "Queue"}
         preparing, release = Event(), Event()
 
-        def slow_model(*args, client=None):
+        def slow_model(*args, client=None, auto_selected=False):
+            self.assertFalse(auto_selected)
             preparing.set()
             if not release.wait(timeout=5):
                 raise TimeoutError("test did not release the generation")

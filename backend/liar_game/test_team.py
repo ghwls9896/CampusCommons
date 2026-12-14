@@ -226,7 +226,7 @@ def test_prefetched_turn_starts_immediately_and_late_poll_receives_second_script
     asyncio.run(run())
 
 
-def test_gemma_start_uses_five_requests_over_one_private_client(monkeypatch):
+def test_gemma_start_combines_facts_and_speech_over_one_private_client(monkeypatch):
     import json
     from .check_api import sample_comparison
     calls = []
@@ -242,17 +242,18 @@ def test_gemma_start_uses_five_requests_over_one_private_client(monkeypatch):
         elif schema["properties"][keys[0]]["type"] == "boolean":
             assert set(keys) == set(sample_clues()) | set(sample_comparison())
             result = dict.fromkeys(keys, True)
-        elif keys[0].isdigit():
-            result = {key: sample_clues()[key] for key in keys}
         else:
-            result = sample_comparison()
+            prompt = body['messages'][1]['content']
+            assert 'liar_explanation' not in prompt and 'common_explanation' not in prompt
+            fact = 'liar_explanation' if '6' in keys else 'common_explanation'
+            result = {k: sample_comparison()[fact] if k == 'fact' else sample_clues()[k] for k in keys}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
 
     monkeypatch.setenv('LIAR_LLM_API_URL', game.GEMMA_ENDPOINT)
     monkeypatch.setenv('LIAR_LLM_API_KEY', 'test:fixture')
     monkeypatch.setenv('LIAR_LLM_MODEL', 'gemma-4-E4B-it')
-    page = ("Stack:\nA Stack removes the last item added first. A Stack is useful for undo operations.\n"
-            "Queue:\nA Queue removes the first item added first. A Queue preserves arrival order.")
+    page = ("Stack: Items leave in the reverse of insertion order.\n"
+            "Queue: Items leave in insertion order.")
     monkeypatch.setitem(game.SESSIONS, "session-for-synthetic-lecture", game.Session(pages=[page], concept_labels={}))
     client = httpx.Client(transport=httpx.MockTransport(reply))
     with patch.object(httpx, 'Client', return_value=client) as create, \
@@ -260,7 +261,8 @@ def test_gemma_start_uses_five_requests_over_one_private_client(monkeypatch):
             patch('urllib.request.build_opener', side_effect=AssertionError("One connection pool per turn")):
         result = game.start(game.StartRequest(session_id="session-for-synthetic-lecture"))
         create.assert_called_once_with(follow_redirects=False, trust_env=False)
-    assert len(calls) == 5 and calls[1:3] == [tuple('12345'), ('6',)] and client.is_closed
+    assert len(calls) == 4 and client.is_closed
+    assert calls[1:3] == [(*'12345', 'fact'), ('6', 'fact')]
     assert [line['text'] for line in result['lines']] == list(sample_clues().values())
     assert 'liar' not in result and 'concept' not in result
 
