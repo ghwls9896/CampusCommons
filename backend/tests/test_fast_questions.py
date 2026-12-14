@@ -150,3 +150,54 @@ def test_escape_waits_out_cold_start_before_reservation_and_recovers_upload_time
             release.set()
         assert request.result(timeout=4).is_success
         assert relay.paths == ['/reserve', '/v1/escape/quizzes'] * 2
+
+
+def test_keep_alive_transport_scoped_to_service_without_shared_cookies(monkeypatch):
+    from app import create_app
+    from fastapi.testclient import TestClient
+    from test_quiz import result
+    from quiz import validate_quiz
+    opened, closed, calls = [], [], []
+
+    class Transport(httpx.AsyncBaseTransport):
+        def __init__(self, **kwargs):
+            opened.append(self)
+
+        async def handle_async_request(self, request):
+            calls.append((self, request.headers.get('cookie')))
+            return httpx.Response(200, headers={'set-cookie': 'session=isolated; Path=/'})
+
+        async def aclose(self):
+            closed.append(self)
+
+    async def generator(doc, pages, key, model, client):
+        response = await client.get("https://mock.example.test/document")
+        assert response.is_success
+        return validate_quiz(result(), pages)
+
+    monkeypatch.setattr(httpx, 'AsyncHTTPTransport', Transport)
+    app = create_app(Settings(api_key='fixture', access_token='test'), generator)
+    with TestClient(app) as client:
+        for _ in range(2):
+            assert client.post('/v1/quizzes', content=pdf(), headers={
+                'X-Quiz-Token': 'test', 'Content-Type': 'application/pdf'}).is_success
+            assert not closed
+    assert len(opened) == 1 and closed == opened
+    assert calls == [(opened[0], None)] * 2
+
+
+@pytest.mark.parametrize("escape", [False, True])
+def test_output_language_is_explicit_in_final_instruction(escape):
+    async def run():
+        def provider(req):
+            final = json.loads(req.content)['contents'][0]['parts'][-1]['text']
+            assert '한국어' in final and '보기' in final and '자료' in final
+            return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP',
+                'content': {'parts': [{'text': json.dumps({'items': []})}]}}]})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            if escape:
+                assert await generate_sheets(pdf(), 3, 'easy', Settings(api_key='fixture'), client) == {'questions': []}
+            else:
+                with pytest.raises(QuizError, match='세 단계'):
+                    await generate_quiz(pdf(), 3, 'fixture', Settings().model, client, 7)
+    asyncio.run(run())

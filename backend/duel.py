@@ -133,7 +133,9 @@ class Round:
 
 
 class Duel:
-    def __init__(self, settings, generator, grader, use_budget, worker, hosted_quiz=None):
+    def __init__(self, settings, generator, grader, use_budget, worker, hosted_quiz=None,
+                 client_factory=httpx.AsyncClient):
+        self.client_factory = client_factory
         self.settings = settings
         self.hosted_quiz = hosted_quiz
         self.generator = generator
@@ -314,7 +316,7 @@ class Duel:
         try:
             if not self.hosted_quiz and not self.settings.api_key:
                 raise QuizError('server_configuration', '퀴즈 서버의 AI 설정이 필요합니다.', 503)
-            async with httpx.AsyncClient() as client:
+            async with self.client_factory() as client:
                 quiz = await self.sheet_request(
                     generate, self.settings.generation_timeout, GENERATION_RETRY_DELAYS,
                     '출제가 지연됐습니다. 제출한 PDF로 다시 시도해 주세요.')
@@ -359,7 +361,7 @@ class Duel:
         # Hold an error until the other player finishes. Polls cannot start
         # more requests, and leaving the table cancels this task.
         try:
-            async with httpx.AsyncClient() as client:
+            async with self.client_factory() as client:
                 await self.grade_sheet(sheet, client)
         except Exception as exc:
             return exc
@@ -502,8 +504,9 @@ class Duel:
             sheet.record(answer.choice, answer.text.strip(), now - sheet.started)
 
 
-def duel_router(settings, account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz=None):
-    table = Duel(settings, generator, grader, use_budget, worker, hosted_quiz)
+def duel_router(settings, account_transport, generator, grader, use_budget, read_body, worker,
+                hosted_quiz=None, client_factory=httpx.AsyncClient):
+    table = Duel(settings, generator, grader, use_budget, worker, hosted_quiz, client_factory)
     router = APIRouter(prefix='/v1/duel')
     no_store = {'Cache-Control': 'no-store'}
     pdf_parser = asyncio.Semaphore(1)

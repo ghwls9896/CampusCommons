@@ -1,5 +1,6 @@
 """One worker: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1."""
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from pydantic import ValidationError
 
 from duel import duel_router
 from escape_quiz import escape_router
-from hosted_quiz import HostedQuiz, OregonQuiz
+from hosted_quiz import HostedQuiz, OregonQuiz, QuizConnections
 from progression import run_reward_delivery
 from lobby import lobby_router
 from liar_game.rooms import router as liar_router
@@ -51,7 +52,15 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
                hosted_quiz: HostedQuiz | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     relay_only = os.getenv("RENDER_SERVICE_ID") == "srv-dc922knlot8c73f3negg"
-    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None, lifespan=None if relay_only else run_reward_delivery)
+    connections = QuizConnections()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        rewards = nullcontext() if relay_only else run_reward_delivery(app)
+        async with connections.lifespan(), rewards:
+            yield
+
+    api = FastAPI(title='Campus Commons PDF Quiz', docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     if not relay_only:
         api.include_router(lobby_router(lobby_account_transport))
         api.include_router(liar_router(lobby_account_transport))
@@ -138,7 +147,7 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
             if len(selected)>settings.max_pdf_bytes:
                 raise QuizError('file_too_large', '선택한 범위의 PDF 용량이 제한을 초과했습니다.',413)
             use_budget()
-            async with httpx.AsyncClient() as client:
+            async with connections.client() as client:
                 try:
                     async with asyncio.timeout(settings.generation_timeout + (90 if hosted_quiz else 0)):
                         if hosted_quiz:
@@ -171,7 +180,7 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
                 result = {'grades': [{'level': a.level, 'criterion_scores': [0]*len(a.grading_criteria), 'feedback': '제출된 답이 없습니다.'} for a in answers]}
             else:
                 use_budget()
-                async with httpx.AsyncClient() as client:
+                async with connections.client() as client:
                     try:
                         async with asyncio.timeout(settings.grading_timeout + (90 if hosted_quiz else 0)):
                             if hosted_quiz:
@@ -184,9 +193,11 @@ def create_app(settings: Settings | None = None, generator=generate_quiz, grader
         finally:
             worker.release()
 
-    api.include_router(escape_router(settings, lobby_account_transport, hosted_quiz, use_budget, read_body, worker, authorize, relay_only))
+    api.include_router(escape_router(settings, lobby_account_transport, hosted_quiz, use_budget, read_body,
+                                     worker, authorize, relay_only, connections.client))
     if not relay_only:
-        api.include_router(duel_router(settings, lobby_account_transport, generator, grader, use_budget, read_body, worker, hosted_quiz))
+        api.include_router(duel_router(settings, lobby_account_transport, generator, grader, use_budget,
+                                       read_body, worker, hosted_quiz, connections.client))
     return api
 
 # Only the public gateway has this credential. The Oregon worker calls Gemini directly.

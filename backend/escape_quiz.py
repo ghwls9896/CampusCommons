@@ -89,7 +89,8 @@ async def generate_sheets(pdf, pages, difficulty, settings, client):
         'systemInstruction': {'parts': [{'text': instructions}]},
         'contents': [{'role': 'user', 'parts': [
             await question_material(pdf, pages),
-            {'text': f'문제지 {COUNTS[difficulty]}장을 준비하세요.'}]}],
+            {'text': '자료가 영어여도 질문과 보기 모두 한국어로 작성하세요. 전문 용어·코드는 원문 허용. '
+                     f'긍정형 질문 {COUNTS[difficulty]}개, 각 첫 보기가 유일한 정답, quote만 원문 그대로.'}]}],
         'generationConfig': {'maxOutputTokens': 12000, 'responseFormat': {
             'text': {'mimeType': 'APPLICATION_JSON', 'schema': SHEET_SCHEMA}}},
     }
@@ -205,7 +206,8 @@ class EscapeJournal:
                 for id_, owner, keys, mode, answers, outcome, expires, xp in rows]
 
 
-def escape_router(settings, accounts, hosted, use_budget, read_body, slots, authorize, relay_only=False):
+def escape_router(settings, accounts, hosted, use_budget, read_body, slots, authorize, relay_only=False,
+                  client_factory=httpx.AsyncClient):
     active = set()
     rounds = {}
     journal = EscapeJournal()
@@ -381,7 +383,7 @@ def escape_router(settings, accounts, hosted, use_budget, read_body, slots, auth
                         await wait()
                     elif hosted.waking is not None:
                         await asyncio.shield(hosted.waking)
-                async with httpx.AsyncClient() as client:
+                async with client_factory() as client:
                     # Only the gateway may retry. The token-only relay gets exactly one
                     # Gemini invocation for each durable quota reservation.
                     questions = await run_request(
