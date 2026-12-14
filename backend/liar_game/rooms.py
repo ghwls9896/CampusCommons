@@ -115,6 +115,8 @@ class Choice(TeamRequest):
 
 
 class Message(TeamRequest):
+    # Only the team chat can be sent before a round id exists.
+    round_id: str = ''
     text: str = Field(min_length=1, max_length=120)
 
 
@@ -190,13 +192,17 @@ def router(transport, verify=None):
             room['team_round'].stop.set()
         game.SESSIONS.pop(sid, None)
 
+    def chat_snapshot(room):
+        return dict(chat_revision=room['chat_revision'], chat='\n'.join(room['chat']))
+
     def access(r, uid, host=False):
         room = rooms.get(r.session_id)
         if not room:
             raise HTTPException(410, '방이 만료됐습니다. PDF를 다시 올려 주세요.')
         if uid not in room['members'] or (host and uid != room['host']):
             raise HTTPException(403, '이 작업을 할 권한이 없습니다.')
-        if isinstance(r, game.RoundRequest):
+        waiting_chat = isinstance(r, Message) and room['team'] and not r.round_id
+        if isinstance(r, game.RoundRequest) and not waiting_chat:
             game.active_round(game.get_session(r.session_id), r.round_id)
         return room
 
@@ -231,7 +237,7 @@ def router(transport, verify=None):
         players = [None] * 4
         players[(seat or 7) - 7] = uid
         rooms[sid] = dict(host=uid, members={uid}, players=players, names={uid: nickname}, levels={uid: level}, visits={},
-                          code=code, votes={}, seen={}, team=team, looks={})
+                          code=code, votes={}, seen={}, team=team, looks={}, chat=[], chat_revision=0, sent={})
         if team and seat is None:
             # Visiting the room without sitting down shouldn't hold a slot for an hour.
             rooms[sid]['reserved'] = time.monotonic() + 120
@@ -348,6 +354,9 @@ def router(transport, verify=None):
                 look['appearance'] = r.appearance.model_dump()
             look.update(back_rewards=mask, shop_fx_mask=fx)
             extra['looks'] = [room['looks'].get(member, {}) for member in room['players']]
+            if 'data' not in room and uid == room['host']:
+                # The host is awaiting /start. Reuse the seat heartbeat instead of a second poll.
+                extra.update(chat_snapshot(room))
         return dict(**extra, levels=[room['levels'].get(member, 0) for member in room['players']],
                     own_seat=7 + room['players'].index(uid), host_seat=7 + room['players'].index(room['host']),
                     names=[room['names'].get(member, '') for member in room['players']])
@@ -425,10 +434,12 @@ def router(transport, verify=None):
                     release_guest(room, member)
             else:
                 prune_waiting(room)
-            room.update(chat=[], chat_revision=0, sent={}, data=data, votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
+            room.update(data=data, votes={}, rewards={}, ready=asyncio.Event(), voting_until=None)
             if room['team']:
                 room['team_round'] = TeamRound()
                 data['turn'] = 1
+                return dict(data, code=room['code'], **chat_snapshot(room))
+            room.update(chat=[], chat_revision=0, sent={})
             return dict(data, code=room['code'])
 
     @api.post('/join')
@@ -456,7 +467,9 @@ def router(transport, verify=None):
                     room['seen'][uid] = time.monotonic()
                 preparing = bool(room.get('uploading') or room.get('starting')
                                  or room.get('uploaded_until', 0) > time.monotonic())
-                return dict(waiting=True, preparing=preparing, code=room['code'], session_id=sid, guest=uid != room['host'])
+                history = chat_snapshot(room) if room['team'] else {}
+                return dict(waiting=True, preparing=preparing, code=room['code'], session_id=sid,
+                            guest=uid != room['host'], **history)
             g = game.active_round(game.get_session(sid), room['data']['round_id'])
             if room['team']:
                 state = room['team_round'].snapshot(room, uid, g, 0)
@@ -477,11 +490,13 @@ def router(transport, verify=None):
     @api.post('/chat')
     async def chat(r: Message, uid=Depends(player)):
         room = access(r, uid)
-        if room['team']:
+        if 'team_round' in room:
             team = room['team_round']
             team.check_timeout()
             if team.choice is not None:
                 raise HTTPException(409, '토론이 끝났습니다.')
+            if not r.round_id and (team.turn != 1 or game.get_session(r.session_id).game.progress != 1):
+                raise HTTPException(409, '진행 중인 게임을 확인해 주세요.')
         text = ' '.join(r.text.split())
         if not text or not text.isprintable():
             raise HTTPException(400, '보낼 내용을 확인해 주세요.')
@@ -493,6 +508,9 @@ def router(transport, verify=None):
         room['chat_revision'] += 1
         room['chat'].insert(0, f'{who} · {text}')
         del room['chat'][12:]
+        # A send may cross the instant the round becomes available.
+        if not r.round_id:
+            return chat_snapshot(room)
         return await state(r, uid)
 
     @api.post('/next')

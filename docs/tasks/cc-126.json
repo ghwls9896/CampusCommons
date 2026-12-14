@@ -1,0 +1,22 @@
+{
+  "id": "cc-126",
+  "title": "라이어룸 발언 검증 실패 복구와 준비 중 팀 채팅",
+  "owner": "HIGHCHOI",
+  "branch": "codex/cc-126-liar-start-chat",
+  "issue": "https://github.com/ghwls9896/CampusCommons/issues/126",
+  "scope": [
+    "Assets/LiarGame/Scripts/LiarGameBackend.cs",
+    "Assets/LiarGame/Scripts/LiarGameScreen.cs",
+    "Assets/LiarGame/Scripts/LiarGameScreen.Chat.cs",
+    "Assets/LiarGame/Editor/LiarCameraPlayCheck.cs",
+    "backend/liar_game/"
+  ],
+  "shared_files": [],
+  "depends_on": [],
+  "validation": [
+    "모의 모델과 합성 PDF로 발언 검증 반복 실패, 요청 수, 제시어 은닉과 원문 근거 확인",
+    "두 사용자로 시작·추가 턴 준비 중 채팅과 권한, 기록, 전환 및 한도 검사",
+    "Unity 6000.4.5f1 방장·참가자 한글 채팅과 라운드 진행 검사, Mac 빌드와 Windows 타깃 검사",
+    "전체 서버 테스트와 팀 검사, 운영 서버 기존 설정 및 적용 상태 확인"
+  ]
+}
