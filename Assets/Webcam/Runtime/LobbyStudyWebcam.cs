@@ -543,7 +543,9 @@ namespace CampusCommons.Webcam
                 Time.realtimeSinceStartupAsDouble - lastEvidence > WebcamEvidenceLifetime) return;
             string state = evidence == "other" ? "other" : evidence == "study" ? "studying" : null;
             // Only a fresh paired webcam frame may advance the record.
-            if (state != null && Present(epoch, state)) message = "";
+            if (state != null && Present(epoch, state))
+                message = state == "studying" && StudyRecordService.Instance?.Tracker?.Label != "studying"
+                    ? "공부 확인 중" : "";
         }
 
         bool Present(int epoch, string state)
@@ -645,7 +647,7 @@ namespace CampusCommons.Webcam
                 // not add to the study record before the full camera model is ready.
                 records.BreakObservation();
                 if (!Present(epoch, decision.state)) return false;
-                message = "";
+                message = decision.state == "studying" ? "공부 확인 중" : "";
                 return true;
             }
             var p = decision.probabilities;
@@ -656,11 +658,6 @@ namespace CampusCommons.Webcam
             records.Observe(captured, new double[] { p.studying, p.phone, p.other, p.away, p.drowsy }, screenAgrees, verified);
             var stable = records.Tracker?.Label;
             if (stable != "phone" && stable != "away") session.ClearCameraActivity();
-            // The first strong, valid observation can be displayed before the timer confirms a study interval.
-            if (stable == null && !session.HasDecision &&
-                ((decision.state == "studying" && p.studying >= .65f) ||
-                 (decision.state == "other" && p.other >= .65f)))
-                stable = decision.state;
             if (stable != null && !Present(epoch, stable)) return false;
             message = stable == null ? PendingMessage("분석 중") : "";
             return true;
@@ -682,7 +679,7 @@ namespace CampusCommons.Webcam
         [Serializable] class WindowEvidence{public bool ok,screen_capture,screen_enabled,document; public int window_revision; public string screen;}
         [Serializable] class Decision{public bool ok,observed,screen_engaged,camera_only,camera_confirmed,provisional;public int window_revision;public string state,mode,screen,reason;public Scores probabilities;}
         string PendingMessage(string initialMessage) =>
-            session.HasDecision ? "" : initialMessage;
+            session.HasDecision && session.Activity != "studying" ? "" : initialMessage;
 
         void OnApplicationFocus(bool value)
         {

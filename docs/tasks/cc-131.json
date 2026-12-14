@@ -7,7 +7,9 @@
   "scope": [
     "Assets/Webcam/Runtime/",
     "Assets/Webcam/Editor/",
-    "docs/study/RECORDS.md"
+    "docs/study/RECORDS.md",
+    "Tools/study/StudyTests.cs",
+    "Assets/IntegrationAudit/Editor/LobbyAccountMenuVerification.cs"
   ],
   "shared_files": [],
   "depends_on": [

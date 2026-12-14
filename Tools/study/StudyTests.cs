@@ -5,11 +5,28 @@ class StudyTests {
  static int n;static void Check(bool v,string m){n++;if(!v)throw new Exception(m);}
  static double[] P(int i){var p=new double[5];p[i]=1;return p;}
  static void Main(){
-  var s=new StudyTracker();for(int i=0;i<=10;i++)s.Observe(i,P(0));Check(Math.Abs(s.StudySeconds-10)<.001,"study backcredits first three seconds");
+  var s=new StudyTracker();
+  foreach(double strength in new[]{1.0,.7}) {
+   s=new StudyTracker();
+   var scores=new[]{strength,0,1-strength,0,0};
+   double saved=0;
+   for(int i=0;i<=8;i++){
+    s.Observe(i*.25,scores);
+    s.DrainIntervals(iv=>{if(iv.State=="studying")saved+=iv.End-iv.Start;});
+    Check(s.Label=="studying" && s.StudySeconds==i*.25 && saved==s.StudySeconds,"book and publish every observed fraction from the first study decision");
+   }
+   s.Observe(2.25,P(2),true);
+   s.Observe(2.50,P(0),true);
+   s.Observe(2.75,P(0),true);
+   Check(s.StudySeconds==2.25,"resume immediately without crediting other activity");
+   s.Observe(2.75,P(0));s.Break();s.Observe(9,P(0));
+   Check(s.StudySeconds==2.25,"no duplicate, interrupted or unobserved credit");
+  }
+  s=new StudyTracker();for(int i=0;i<=10;i++)s.Observe(i,P(0));Check(Math.Abs(s.StudySeconds-10)<.001,"continuous observation");
   s.Observe(11,P(1));s.Observe(12,P(0));s.Observe(13,P(0));Check(s.StudySeconds>=12,"single-frame error recovers held time");
   for(int i=14;i<=20;i++)s.Observe(i,P(i%2==0?1:2));Check(s.StudySeconds<18,"mixed nonstudy cannot keep study timer running");
   var before=s.StudySeconds;s.Observe(60,P(0));Check(s.StudySeconds==before,"gap must not become study");for(int i=61;i<=64;i++)s.Observe(i,P(0));Check(s.StudySeconds<=before+4.001,"only post-gap evidence accrues");
-  s.Break();before=s.StudySeconds;s.Observe(100,P(0));s.Observe(101,P(0));s.Break();Check(s.StudySeconds==before,"unconfirmed restart excluded");
+  s.Break();before=s.StudySeconds;s.Observe(100,P(0));s.Observe(101,P(0));s.Break();Check(s.StudySeconds==before+1,"first confirmed second survives stop");
   foreach(int activity in new[]{1,3,4}) {
    s=new StudyTracker();for(int i=0;i<5;i++)s.Observe(i,P(0));s.Observe(5,P(activity));
    string expected=activity==1?"phone":activity==3?"away":"drowsy";
@@ -31,7 +48,7 @@ class StudyTests {
   for(int i=11;i<=20;i++)s.Observe(i,new double[]{.4,.2,.2,.1,.1});
   Check(s.StudySeconds<13,"largest individual study score must not count when combined nonstudy wins");
   s=new StudyTracker();s.Observe(0,P(0));s.Observe(1,P(0));
-  Check(s.Label=="studying" && s.StudySeconds==0,"show consistent study before booking time");
+  Check(s.Label=="studying" && s.StudySeconds==1,"first visible second is already booked");
   s.Observe(2,P(2));s.Observe(3,P(2));Check(s.Label=="other","show new external activity on second clear frame");
   s=new StudyTracker();s.Observe(0,P(0),true);
   Check(s.Label=="studying" && s.StudySeconds==0,"camera with matching screen displays before credit");

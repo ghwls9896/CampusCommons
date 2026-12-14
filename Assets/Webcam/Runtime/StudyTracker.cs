@@ -49,8 +49,8 @@ namespace CampusCommons.Webcam
         readonly List<Sample> samples = new List<Sample>();
         readonly List<StudyInterval> intervals = new List<StudyInterval>();
         double lastCapture = double.NaN;
-        double committedUntil, timeCandidateSince, labelCandidateSince;
-        bool studying, timeTransitionPending;
+        double committedUntil, uncertainSince = double.NaN, labelCandidateSince;
+        bool studying;
         string labelCandidate;
 
         public double StudySeconds { get; private set; }
@@ -70,8 +70,6 @@ namespace CampusCommons.Webcam
             if (verified)
             {
                 samples.Clear();
-                if (timeTransitionPending) committedUntil = Math.Max(committedUntil, lastCapture);
-                studying = timeTransitionPending = false;
                 Label = scores[1] >= .75 ? "phone" : "away";
             }
             lastCapture = capturedAt;
@@ -99,11 +97,12 @@ namespace CampusCommons.Webcam
                 labelCandidate = candidate;
                 labelCandidateSince = capturedAt;
             }
-            // Strong agreeing observations can update the HUD before time is committed.
+            // Smooth uncertain labels once. The clock uses the same accepted decision as the HUD.
             double labelDelay = (candidate == Studying || candidate == Other) &&
                 weightedScores[best] / totalWeight >= .75 ? 1 :
                 candidate == Studying ? StudyConfirmation : NonstudyConfirmation;
-            if (candidate != "drowsy" && candidate != "phone" && capturedAt - labelCandidateSince >= labelDelay)
+            if (candidate != "drowsy" && candidate != "phone" && capturedAt - labelCandidateSince >= labelDelay
+                && (candidate == Studying) == (scores[0] > .5))
                 Label = candidate;
 
             int raw = 0;
@@ -122,31 +121,24 @@ namespace CampusCommons.Webcam
                 Label = States[raw];
             previousCameraActivity = handset || (bodyPose && scores[raw] >= .35) ? raw : -1;
 
-            if (studyEvidence == studying)
-            {
-                timeTransitionPending = false;
-                Commit(capturedAt, RecordedState());
-            }
-            else
-            {
-                if (!timeTransitionPending)
-                {
-                    timeTransitionPending = true;
-                    timeCandidateSince = capturedAt;
-                }
-                double timeDelay = studyEvidence ? StudyConfirmation : NonstudyConfirmation;
-                if (capturedAt - timeCandidateSince >= timeDelay)
-                {
-                    Commit(timeCandidateSince, studying ? Studying : Other);
-                    studying = studyEvidence;
-                    timeTransitionPending = false;
-                    Commit(capturedAt, RecordedState());
-                }
-            }
-
-            if (!studying && !timeTransitionPending && Label == Studying) Label = Other;
-            if ((screenAgrees || !WaitingForWindowDecision) && (raw == 0 || raw == 2) && scores[raw] >= .85)
+            bool firstDecision = Label == null && !WaitingForWindowDecision;
+            if ((screenAgrees || !WaitingForWindowDecision) && (raw == 0 || raw == 2)
+                && scores[raw] >= (firstDecision ? .65f : .85))
                 Label = States[raw];
+
+            // A single uncertain frame can recover, but a confirmed activity always stops credit.
+            if (Label == Studying && scores[0] <= .5)
+            {
+                if (double.IsNaN(uncertainSince)) uncertainSince = capturedAt;
+                if (capturedAt - uncertainSince < NonstudyConfirmation) return;
+                Label = Other;
+            }
+            uncertainSince = double.NaN;
+            // Only credit the interval between two study decisions. No speculative clock
+            // or backfill over the first sample, a nonstudy decision or an observation gap.
+            bool nowStudying = Label == Studying;
+            Commit(capturedAt, nowStudying ? (studying ? Studying : Other) : Label ?? Other);
+            studying = nowStudying;
 
             if (WaitingForWindowDecision && Label != null)
             {
@@ -154,12 +146,6 @@ namespace CampusCommons.Webcam
                 committedUntil = Math.Max(capturedAt, receivedAt ?? capturedAt);
                 WaitingForWindowDecision = false;
             }
-        }
-
-        string RecordedState()
-        {
-            if (studying) return Studying;
-            return Label == null || Label == Studying ? Other : Label;
         }
 
         static bool ValidScores(double[] scores)
@@ -199,7 +185,8 @@ namespace CampusCommons.Webcam
             // An unresolved transition or a gap provides no additional observed time.
             samples.Clear();
             previousCameraActivity = -1;
-            studying = timeTransitionPending = false;
+            studying = false;
+            uncertainSince = double.NaN;
             lastCapture = double.NaN;
             Label = labelCandidate = null;
         }
